@@ -1,7 +1,7 @@
 // Service worker: rende l'app installabile e utilizzabile anche senza rete
-const VERSION = 'scontrini-v1';
+const VERSION = 'scontrini-v2';
 const APP_FILES = [
-  './', './index.html', './calendario.html', './style.css', './db.js', './app.js',
+  './', './index.html', './calendario.html', './style.css', './db.js', './app.js', './reader.js',
   './manifest.webmanifest', './icons/icon-192.png', './icons/icon-512.png',
 ];
 

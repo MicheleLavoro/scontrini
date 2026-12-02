@@ -60,6 +60,12 @@ input[type=text], input[type=date], input[type=number] {
 .progress { height: 6px; background: var(--border); border-radius: 3px; overflow: hidden; margin-top: 8px; }
 .progress > div { height: 100%; width: 0; background: var(--accent); transition: width .2s; }
 .hidden { display: none !important; }
+.tip, .small { color: var(--muted); font-size: .82rem; line-height: 1.4; }
+.tip { margin-top: 10px; }
+details.card summary { cursor: pointer; font-weight: 600; list-style: none; }
+details.card summary::-webkit-details-marker { display: none; }
+.badge { font-size: .72rem; font-weight: 600; padding: 2px 8px; border-radius: 99px; background: var(--border); color: var(--muted); margin-left: 6px; }
+.badge.on { background: var(--accent-soft); color: var(--accent); }
 .toast {
   position: fixed; left: 50%; bottom: 90px; transform: translateX(-50%);
   background: var(--text); color: var(--bg); padding: 10px 16px; border-radius: 10px;

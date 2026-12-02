@@ -19,7 +19,7 @@
 <body>
   <header>
     <h1>Nuovo scontrino</h1>
-    <p>Fotografa lo scontrino: data e totale vengono letti in automatico.</p>
+    <p>Fotografa lo scontrino: negozio, data e totale vengono letti in automatico.</p>
   </header>
 
   <main>
@@ -27,6 +27,7 @@
       <input id="file" type="file" accept="image/*" capture="environment" class="hidden">
       <button class="btn" id="shoot">📷 Fotografa scontrino</button>
       <button class="btn secondary" id="pick" style="margin-top:8px">🖼️ Scegli dalla galleria</button>
+      <div class="tip">Consiglio: scontrino disteso su un fondo scuro, foto dall'alto, ben illuminato e che riempia l'inquadratura.</div>
     </div>
 
     <div class="card hidden" id="editor">
@@ -47,6 +48,23 @@
         <button class="btn" id="save">Salva scontrino</button>
       </div>
     </div>
+
+    <details class="card" id="aiCard">
+      <summary>🤖 Lettura con intelligenza artificiale <span id="aiBadge" class="badge"></span></summary>
+      <p class="small">
+        Con una chiave API Anthropic la foto viene letta da Claude: molto più preciso su foto storte, sbiadite o poco illuminate.
+        Costa circa 1–2 centesimi a scontrino, addebitati sul tuo account Anthropic.
+        La chiave resta salvata solo su questo telefono; la foto viene inviata ad Anthropic solo per la lettura.
+        Senza chiave l'app usa la lettura gratuita sul telefono.
+      </p>
+      <label for="apiKey">Chiave API Anthropic</label>
+      <input id="apiKey" type="password" autocomplete="off" placeholder="sk-ant-...">
+      <div style="display:flex;gap:8px;margin-top:10px">
+        <button class="btn" id="saveKey">Salva chiave</button>
+        <button class="btn secondary" id="removeKey">Rimuovi</button>
+      </div>
+      <p class="small">Una chiave si crea su console.anthropic.com → API Keys.</p>
+    </details>
   </main>
 
   <div class="toast" id="toast"></div>
@@ -57,6 +75,7 @@
   </nav>
 
   <script src="db.js"></script>
+  <script src="reader.js"></script>
   <script>
     const $ = (id) => document.getElementById(id);
     let currentImage = null;
@@ -66,22 +85,42 @@
       return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
     };
 
+    // ---- Chiave Claude ----
+    function refreshAi() {
+      const on = !!ReceiptReader.getKey();
+      $('aiBadge').textContent = on ? 'attiva' : 'non attiva';
+      $('aiBadge').className = 'badge' + (on ? ' on' : '');
+      $('apiKey').value = '';
+      $('apiKey').placeholder = on ? 'Chiave salvata (•••)' : 'sk-ant-...';
+    }
+    $('saveKey').onclick = () => {
+      const k = $('apiKey').value.trim();
+      if (!/^sk-ant-/.test(k)) return toast('La chiave deve iniziare con sk-ant-');
+      ReceiptReader.setKey(k);
+      refreshAi();
+      toast('Chiave salvata: userò Claude per leggere gli scontrini');
+    };
+    $('removeKey').onclick = () => { ReceiptReader.setKey(''); refreshAi(); toast('Chiave rimossa'); };
+    refreshAi();
+
+    // ---- Foto ----
     $('shoot').onclick = () => { $('file').setAttribute('capture', 'environment'); $('file').click(); };
     $('pick').onclick = () => { $('file').removeAttribute('capture'); $('file').click(); };
 
     $('file').onchange = async (e) => {
       const f = e.target.files[0];
       if (!f) return;
+      e.target.value = '';
       const img = await loadImage(f);
-      currentImage = resize(img, 1000, 0.7);           // copia leggera da conservare
+      currentImage = toJpeg(img, 1000, 0.7);           // copia leggera da conservare
       $('preview').src = currentImage;
       $('editor').classList.remove('hidden');
       $('shop').value = '';
       $('amount').value = '';
       $('date').value = todayIso();
       $('save').disabled = true;
-      runOcr(resize(img, 1800, 0.9, true));
-      e.target.value = '';
+      $('editor').scrollIntoView({ behavior: 'smooth' });
+      readReceipt(img);
     };
 
     function loadImage(file) {
@@ -93,47 +132,37 @@
       });
     }
 
-    // Ridimensiona (e per l'OCR converte in scala di grigi ad alto contrasto)
-    function resize(img, max, quality, forOcr = false) {
+    function toJpeg(img, max, quality) {
       const scale = Math.min(1, max / Math.max(img.width, img.height));
       const c = document.createElement('canvas');
       c.width = Math.round(img.width * scale);
       c.height = Math.round(img.height * scale);
-      const ctx = c.getContext('2d');
-      ctx.drawImage(img, 0, 0, c.width, c.height);
-      if (forOcr) {
-        const d = ctx.getImageData(0, 0, c.width, c.height);
-        const p = d.data;
-        for (let i = 0; i < p.length; i += 4) {
-          let g = 0.299 * p[i] + 0.587 * p[i + 1] + 0.114 * p[i + 2];
-          g = Math.max(0, Math.min(255, (g - 128) * 1.6 + 128));
-          p[i] = p[i + 1] = p[i + 2] = g;
-        }
-        ctx.putImageData(d, 0, 0);
-      }
+      c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
       return c.toDataURL('image/jpeg', quality);
     }
 
-    async function runOcr(dataUrl) {
-      $('status').textContent = 'Lettura dello scontrino in corso…';
-      $('progressWrap').classList.remove('hidden');
+    async function readReceipt(img) {
+      const ai = !!ReceiptReader.getKey();
+      $('status').textContent = ai ? 'Claude sta leggendo lo scontrino…' : 'Lettura dello scontrino in corso…';
+      $('progressWrap').classList.toggle('hidden', ai);
       $('progress').style.width = '0%';
       try {
-        const { data } = await Tesseract.recognize(dataUrl, 'ita', {
-          logger: (m) => {
-            if (m.status === 'recognizing text') $('progress').style.width = Math.round(m.progress * 100) + '%';
-          },
+        const r = await ReceiptReader.read(img, (p) => {
+          $('progressWrap').classList.remove('hidden');
+          $('progress').style.width = Math.round(p * 100) + '%';
         });
-        const parsed = parseReceipt(data.text);
-        if (parsed.shop) $('shop').value = parsed.shop;
-        if (parsed.date) $('date').value = parsed.date;
-        if (parsed.amount != null) $('amount').value = parsed.amount.toFixed(2);
+        if (r.shop) $('shop').value = r.shop;
+        if (r.date) $('date').value = r.date;
+        if (r.amount != null) $('amount').value = r.amount.toFixed(2);
         const missing = [];
-        if (!parsed.date) missing.push('data');
-        if (parsed.amount == null) missing.push('totale');
-        $('status').textContent = missing.length
-          ? `Non sono riuscito a leggere: ${missing.join(' e ')}. Inseriscilo a mano.`
+        if (!r.shop) missing.push('negozio');
+        if (!r.date) missing.push('data');
+        if (r.amount == null) missing.push('totale');
+        let msg = missing.length
+          ? `Non sono riuscito a leggere: ${missing.join(', ')}. Inseriscilo a mano.`
           : 'Fatto! Controlla i valori e salva.';
+        if (r.error) msg = `Claude non ha risposto (${errText(r.error)}): ho usato la lettura locale. ` + msg;
+        $('status').textContent = msg;
       } catch (err) {
         console.error(err);
         $('status').textContent = 'Lettura automatica non riuscita: inserisci i dati a mano.';
@@ -143,54 +172,12 @@
       }
     }
 
-    // ---- Estrazione di data, totale e negozio dal testo letto ----
-    function parseReceipt(text) {
-      const lines = text.split('\n').map((l) => l.trim()).filter(Boolean);
-      return { date: findDate(text), amount: findTotal(lines), shop: findShop(lines) };
-    }
-
-    function findDate(text) {
-      const re = /\b(\d{1,2})\s?[\/\-.]\s?(\d{1,2})\s?[\/\-.]\s?(\d{4}|\d{2})\b/g;
-      let m;
-      while ((m = re.exec(text))) {
-        let [, d, mo, y] = m.map(Number);
-        if (y < 100) y += 2000;
-        const now = new Date().getFullYear();
-        if (d >= 1 && d <= 31 && mo >= 1 && mo <= 12 && y >= now - 5 && y <= now + 1) {
-          return `${y}-${String(mo).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
-        }
-      }
-      return null;
-    }
-
-    const AMOUNT_RE = /(\d{1,3}(?:[.\s]\d{3})*|\d+)\s?[,.]\s?(\d{2})(?!\d)/g;
-    function amountsIn(line) {
-      const out = [];
-      let m;
-      AMOUNT_RE.lastIndex = 0;
-      while ((m = AMOUNT_RE.exec(line))) out.push(parseFloat(m[1].replace(/[.\s]/g, '') + '.' + m[2]));
-      return out;
-    }
-
-    function findTotal(lines) {
-      const keys = [/importo\s+pagato/i, /totale\s+complessivo/i, /totale\s+euro/i, /\btotale\b/i, /\btot\b/i, /pagamento/i];
-      const skip = /(iva|imponibile|resto|sconto|subtot|risparmi|punti)/i;
-      for (const key of keys) {
-        for (let i = 0; i < lines.length; i++) {
-          if (!key.test(lines[i]) || skip.test(lines[i])) continue;
-          let nums = amountsIn(lines[i]);
-          if (!nums.length && lines[i + 1]) nums = amountsIn(lines[i + 1]);
-          if (nums.length) return nums[nums.length - 1];
-        }
-      }
-      // Ripiego: l'importo più alto trovato, escluse le righe di contanti/resto
-      const all = lines.filter((l) => !/(contant|resto|iva)/i.test(l)).flatMap(amountsIn);
-      return all.length ? Math.max(...all) : null;
-    }
-
-    function findShop(lines) {
-      const l = lines.slice(0, 5).find((x) => (x.match(/[a-zà-ù]/gi) || []).length >= 3);
-      return l ? l.replace(/[^\p{L}\p{N}\s.&'-]/gu, '').trim().slice(0, 40) : '';
+    function errText(err) {
+      const s = err && (err.status || err.message || String(err));
+      if (err && err.status === 401) return 'chiave non valida';
+      if (err && err.status === 429) return 'troppe richieste, riprova tra poco';
+      if (err && /fetch|network|Connection/i.test(String(err.message))) return 'nessuna connessione';
+      return String(s).slice(0, 60);
     }
 
     // ---- Salvataggio ----
@@ -201,7 +188,8 @@
       if (!(amount > 0)) return toast('Inserisci il totale');
       await ReceiptDB.add({ date, amount, shop: $('shop').value.trim(), image: currentImage });
       $('editor').classList.add('hidden');
-      toast(`Salvato: ${euro(amount)} del ${new Date(date).toLocaleDateString('it-IT')}`);
+      const [y, m, d] = date.split('-');
+      toast(`Salvato: ${euro(amount)} del ${d}/${m}/${y}`);
     };
 
     function toast(msg) {

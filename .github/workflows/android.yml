@@ -30,7 +30,7 @@ jobs:
       - name: Prepara progetto Capacitor
         run: |
           mkdir -p build/www
-          cp -r index.html calendario.html style.css db.js app.js manifest.webmanifest sw.js icons build/www/
+          cp -r index.html calendario.html style.css db.js app.js reader.js manifest.webmanifest sw.js icons build/www/
           cd build
           cat > package.json <<'EOF'
           { "name": "scontrini", "version": "1.0.0", "private": true }
