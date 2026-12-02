@@ -49,22 +49,6 @@
       </div>
     </div>
 
-    <details class="card" id="aiCard">
-      <summary>🤖 Lettura con intelligenza artificiale <span id="aiBadge" class="badge"></span></summary>
-      <p class="small">
-        Con una chiave API Anthropic la foto viene letta da Claude: molto più preciso su foto storte, sbiadite o poco illuminate.
-        Costa circa 1–2 centesimi a scontrino, addebitati sul tuo account Anthropic.
-        La chiave resta salvata solo su questo telefono; la foto viene inviata ad Anthropic solo per la lettura.
-        Senza chiave l'app usa la lettura gratuita sul telefono.
-      </p>
-      <label for="apiKey">Chiave API Anthropic</label>
-      <input id="apiKey" type="password" autocomplete="off" placeholder="sk-ant-...">
-      <div style="display:flex;gap:8px;margin-top:10px">
-        <button class="btn" id="saveKey">Salva chiave</button>
-        <button class="btn secondary" id="removeKey">Rimuovi</button>
-      </div>
-      <p class="small">Una chiave si crea su console.anthropic.com → API Keys.</p>
-    </details>
   </main>
 
   <div class="toast" id="toast"></div>
@@ -84,24 +68,6 @@
       const d = new Date();
       return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
     };
-
-    // ---- Chiave Claude ----
-    function refreshAi() {
-      const on = !!ReceiptReader.getKey();
-      $('aiBadge').textContent = on ? 'attiva' : 'non attiva';
-      $('aiBadge').className = 'badge' + (on ? ' on' : '');
-      $('apiKey').value = '';
-      $('apiKey').placeholder = on ? 'Chiave salvata (•••)' : 'sk-ant-...';
-    }
-    $('saveKey').onclick = () => {
-      const k = $('apiKey').value.trim();
-      if (!/^sk-ant-/.test(k)) return toast('La chiave deve iniziare con sk-ant-');
-      ReceiptReader.setKey(k);
-      refreshAi();
-      toast('Chiave salvata: userò Claude per leggere gli scontrini');
-    };
-    $('removeKey').onclick = () => { ReceiptReader.setKey(''); refreshAi(); toast('Chiave rimossa'); };
-    refreshAi();
 
     // ---- Foto ----
     $('shoot').onclick = () => { $('file').setAttribute('capture', 'environment'); $('file').click(); };
@@ -142,15 +108,11 @@
     }
 
     async function readReceipt(img) {
-      const ai = !!ReceiptReader.getKey();
-      $('status').textContent = ai ? 'Claude sta leggendo lo scontrino…' : 'Lettura dello scontrino in corso…';
-      $('progressWrap').classList.toggle('hidden', ai);
+      $('status').textContent = 'Lettura dello scontrino in corso…';
+      $('progressWrap').classList.remove('hidden');
       $('progress').style.width = '0%';
       try {
-        const r = await ReceiptReader.read(img, (p) => {
-          $('progressWrap').classList.remove('hidden');
-          $('progress').style.width = Math.round(p * 100) + '%';
-        });
+        const r = await ReceiptReader.read(img, (p) => { $('progress').style.width = Math.round(p * 100) + '%'; });
         if (r.shop) $('shop').value = r.shop;
         if (r.date) $('date').value = r.date;
         if (r.amount != null) $('amount').value = r.amount.toFixed(2);
@@ -158,11 +120,9 @@
         if (!r.shop) missing.push('negozio');
         if (!r.date) missing.push('data');
         if (r.amount == null) missing.push('totale');
-        let msg = missing.length
+        $('status').textContent = missing.length
           ? `Non sono riuscito a leggere: ${missing.join(', ')}. Inseriscilo a mano.`
           : 'Fatto! Controlla i valori e salva.';
-        if (r.error) msg = `Claude non ha risposto (${errText(r.error)}): ho usato la lettura locale. ` + msg;
-        $('status').textContent = msg;
       } catch (err) {
         console.error(err);
         $('status').textContent = 'Lettura automatica non riuscita: inserisci i dati a mano.';
@@ -170,14 +130,6 @@
         $('progressWrap').classList.add('hidden');
         $('save').disabled = false;
       }
-    }
-
-    function errText(err) {
-      const s = err && (err.status || err.message || String(err));
-      if (err && err.status === 401) return 'chiave non valida';
-      if (err && err.status === 429) return 'troppe richieste, riprova tra poco';
-      if (err && /fetch|network|Connection/i.test(String(err.message))) return 'nessuna connessione';
-      return String(s).slice(0, 60);
     }
 
     // ---- Salvataggio ----
