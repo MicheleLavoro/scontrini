@@ -1,0 +1,86 @@
+# Crea l'app Android (APK) "Scontrini" e la pubblica nelle Release del repository.
+# Link fisso all'ultima versione:
+#   https://github.com/MicheleLavoro/scontrini/releases/latest/download/Scontrini.apk
+name: App Android
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths-ignore: ['README.md']
+
+permissions:
+  contents: write
+
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - name: Prepara progetto Capacitor
+        run: |
+          mkdir -p build/www
+          cp -r index.html calendario.html style.css db.js app.js manifest.webmanifest sw.js icons build/www/
+          cd build
+          cat > package.json <<'EOF'
+          { "name": "scontrini", "version": "1.0.0", "private": true }
+          EOF
+          cat > capacitor.config.json <<'EOF'
+          { "appId": "io.github.michelelavoro.scontrini", "appName": "Scontrini", "webDir": "www" }
+          EOF
+          npm install --no-audit --no-fund @capacitor/core@7.2.0 @capacitor/cli@7.2.0 @capacitor/android@7.2.0
+          npx cap add android
+
+      - name: Icona e numero di versione
+        working-directory: build/android
+        run: |
+          res=app/src/main/res
+          rm -rf $res/mipmap-anydpi-v26
+          for d in $res/mipmap-*; do
+            cp ../www/icons/icon-192.png $d/ic_launcher.png
+            cp ../www/icons/icon-192.png $d/ic_launcher_round.png
+            rm -f $d/ic_launcher_foreground.png
+          done
+          sed -i "s/versionCode 1$/versionCode ${{ github.run_number }}/" app/build.gradle
+          sed -i "s/versionName \"1.0\"/versionName \"1.${{ github.run_number }}\"/" app/build.gradle
+          grep -E "versionCode|versionName" app/build.gradle
+
+      - name: Compila APK
+        working-directory: build/android
+        run: ./gradlew --no-daemon assembleRelease
+
+      - name: Firma APK
+        working-directory: build/android
+        env:
+          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_B64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+        run: |
+          if [ -z "$KEYSTORE_B64" ]; then
+            echo "::error::Manca il secret ANDROID_KEYSTORE_B64: crea la chiave con crea-chiave-android.ps1"
+            exit 1
+          fi
+          echo "$KEYSTORE_B64" | base64 -d > firma.p12
+          BT=$(ls -d $ANDROID_HOME/build-tools/* | sort -V | tail -1)
+          $BT/zipalign -p -f 4 app/build/outputs/apk/release/app-release-unsigned.apk allineato.apk
+          $BT/apksigner sign --ks firma.p12 --ks-type PKCS12 --ks-pass env:KEYSTORE_PASSWORD \
+            --out ../Scontrini.apk allineato.apk
+          $BT/apksigner verify --print-certs ../Scontrini.apk
+          rm firma.p12
+
+      - name: Pubblica nelle Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "v1.${{ github.run_number }}" build/Scontrini.apk \
+            --title "Scontrini 1.${{ github.run_number }}" \
+            --notes "Scarica Scontrini.apk dal telefono Android e aprilo per installare l'app."

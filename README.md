@@ -7,6 +7,8 @@ App per telefono (PWA) per fotografare gli scontrini e vedere le spese in un cal
 
 I dati restano solo nel browser del telefono (IndexedDB): nulla viene caricato online.
 
-Per installarla: apri il sito dal telefono e scegli "Aggiungi a schermata Home".
+Per installarla:
+- **Android**: scarica [Scontrini.apk](https://github.com/MicheleLavoro/scontrini/releases/latest/download/Scontrini.apk) dal telefono e aprilo.
+- **iPhone / altri**: apri https://michelelavoro.github.io/scontrini/ e scegli "Aggiungi a schermata Home".
 
 Prova in locale sul PC: `powershell -ExecutionPolicy Bypass -File serve.ps1` e apri http://localhost:8080
