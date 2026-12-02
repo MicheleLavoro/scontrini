@@ -1,0 +1,178 @@
+<!doctype html>
+<html lang="it">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#1f7a5a">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="default">
+  <meta name="apple-mobile-web-app-title" content="Scontrini">
+  <title>Scontrini – Calendario</title>
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="icon" href="icons/icon-192.png">
+  <link rel="apple-touch-icon" href="icons/icon-192.png">
+  <link rel="stylesheet" href="style.css">
+  <script src="app.js"></script>
+</head>
+<body>
+  <header>
+    <h1>Calendario spese</h1>
+    <p>Tocca un giorno per vedere gli scontrini.</p>
+  </header>
+
+  <main>
+    <div class="card">
+      <div class="month-head">
+        <button id="prev" aria-label="Mese precedente">‹</button>
+        <h2 id="monthTitle"></h2>
+        <button id="next" aria-label="Mese successivo">›</button>
+      </div>
+      <div class="grid" id="grid"></div>
+    </div>
+
+    <div class="card total">
+      <div>
+        <div style="color:var(--muted);font-size:.85rem">Totale del mese</div>
+        <div id="monthCount" style="color:var(--muted);font-size:.8rem"></div>
+      </div>
+      <div class="big" id="monthTotal"></div>
+    </div>
+
+    <div class="card" id="dayCard">
+      <div style="font-weight:600;margin-bottom:6px" id="dayTitle"></div>
+      <div id="dayList"></div>
+    </div>
+
+    <div class="card">
+      <div style="font-weight:600;margin-bottom:6px">Riepilogo mesi chiusi</div>
+      <div id="history"></div>
+    </div>
+  </main>
+
+  <nav class="tabs">
+    <a href="index.html"><span>📷</span>Scatta</a>
+    <a href="calendario.html" class="active"><span>📅</span>Calendario</a>
+  </nav>
+
+  <script src="db.js"></script>
+  <script>
+    const $ = (id) => document.getElementById(id);
+    const pad = (n) => String(n).padStart(2, '0');
+    const iso = (y, m, d) => `${y}-${pad(m + 1)}-${pad(d)}`;
+    const now = new Date();
+    const todayKey = iso(now.getFullYear(), now.getMonth(), now.getDate());
+
+    let view = { y: now.getFullYear(), m: now.getMonth() };
+    let selected = todayKey;
+    let receipts = [];
+
+    const monthName = (y, m) =>
+      new Date(y, m, 1).toLocaleDateString('it-IT', { month: 'long', year: 'numeric' });
+
+    async function load() {
+      receipts = await ReceiptDB.all();
+      render();
+    }
+
+    function byDay() {
+      const map = {};
+      for (const r of receipts) (map[r.date] ||= []).push(r);
+      return map;
+    }
+
+    function render() {
+      const days = byDay();
+      const { y, m } = view;
+      $('monthTitle').textContent = monthName(y, m);
+
+      // Griglia del mese (settimana da lunedì)
+      const grid = $('grid');
+      grid.innerHTML = ['Lun', 'Mar', 'Mer', 'Gio', 'Ven', 'Sab', 'Dom']
+        .map((d) => `<div class="dow">${d}</div>`).join('');
+      const offset = (new Date(y, m, 1).getDay() + 6) % 7;
+      const nDays = new Date(y, m + 1, 0).getDate();
+      for (let i = 0; i < offset; i++) grid.insertAdjacentHTML('beforeend', '<div class="day empty"></div>');
+
+      let monthTotal = 0, monthCount = 0;
+      for (let d = 1; d <= nDays; d++) {
+        const key = iso(y, m, d);
+        const list = days[key] || [];
+        const sum = list.reduce((s, r) => s + r.amount, 0);
+        monthTotal += sum;
+        monthCount += list.length;
+        const el = document.createElement('div');
+        el.className = 'day' + (list.length ? ' has' : '') + (key === todayKey ? ' today' : '') + (key === selected ? ' selected' : '');
+        el.innerHTML = `<span class="n">${d}</span>${list.length ? `<span class="amt">${euro(sum)}</span>` : ''}`;
+        el.onclick = () => { selected = key; render(); };
+        grid.appendChild(el);
+      }
+
+      $('monthTotal').textContent = euro(monthTotal);
+      $('monthCount').textContent = `${monthCount} scontrin${monthCount === 1 ? 'o' : 'i'}`;
+
+      renderDay(days[selected] || []);
+      renderHistory();
+    }
+
+    function renderDay(list) {
+      const [yy, mm, dd] = selected.split('-').map(Number);
+      $('dayTitle').textContent = new Date(yy, mm - 1, dd)
+        .toLocaleDateString('it-IT', { weekday: 'long', day: 'numeric', month: 'long' });
+      const box = $('dayList');
+      if (!list.length) {
+        box.innerHTML = '<div style="color:var(--muted);font-size:.9rem">Nessuno scontrino in questo giorno.</div>';
+        return;
+      }
+      box.innerHTML = '';
+      for (const r of list) {
+        const row = document.createElement('div');
+        row.className = 'list-item';
+        row.innerHTML = `
+          ${r.image ? `<img src="${r.image}" alt="">` : ''}
+          <div class="info"><b></b><small>${euro(r.amount)}</small></div>
+          <button class="btn danger">Elimina</button>`;
+        row.querySelector('b').textContent = r.shop || 'Scontrino';
+        const img = row.querySelector('img');
+        if (img) img.onclick = () => showImage(r.image);
+        row.querySelector('button').onclick = async () => {
+          if (!confirm('Eliminare questo scontrino?')) return;
+          await ReceiptDB.remove(r.id);
+          load();
+        };
+        box.appendChild(row);
+      }
+    }
+
+    // Totali dei mesi già conclusi (escluso quello in corso)
+    function renderHistory() {
+      const curKey = `${now.getFullYear()}-${pad(now.getMonth() + 1)}`;
+      const totals = {};
+      for (const r of receipts) {
+        const k = r.date.slice(0, 7);
+        if (k < curKey) totals[k] = (totals[k] || 0) + r.amount;
+      }
+      const keys = Object.keys(totals).sort().reverse();
+      $('history').innerHTML = keys.length
+        ? keys.map((k) => {
+            const [y, m] = k.split('-').map(Number);
+            return `<div class="months-row"><span>${monthName(y, m - 1)}</span><b>${euro(totals[k])}</b></div>`;
+          }).join('')
+        : '<div style="color:var(--muted);font-size:.9rem">I totali compariranno qui a fine mese.</div>';
+    }
+
+    function showImage(src) {
+      const lb = document.createElement('div');
+      lb.className = 'lightbox';
+      lb.innerHTML = `<img src="${src}" alt="Scontrino">`;
+      lb.onclick = () => lb.remove();
+      document.body.appendChild(lb);
+    }
+
+    $('prev').onclick = () => { view.m--; if (view.m < 0) { view.m = 11; view.y--; } render(); };
+    $('next').onclick = () => { view.m++; if (view.m > 11) { view.m = 0; view.y++; } render(); };
+
+    load();
+  </script>
+</body>
+</html>
