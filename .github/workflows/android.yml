@@ -41,6 +41,13 @@ jobs:
           npm install --no-audit --no-fund @capacitor/core@7.2.0 @capacitor/cli@7.2.0 @capacitor/android@7.2.0
           npx cap add android
 
+      - name: Numero di versione (da app.js)
+        run: |
+          V=$(grep -oP "APP_VERSION = '\K[0-9.]+" app.js)
+          [ -n "$V" ] || { echo "::error::APP_VERSION non trovato in app.js"; exit 1; }
+          echo "APP_VERSION=$V" >> "$GITHUB_ENV"
+          echo "Versione: $V"
+
       - name: Icona e numero di versione
         working-directory: build/android
         run: |
@@ -52,7 +59,7 @@ jobs:
             rm -f $d/ic_launcher_foreground.png
           done
           sed -i "s/versionCode 1$/versionCode ${{ github.run_number }}/" app/build.gradle
-          sed -i "s/versionName \"1.0\"/versionName \"1.${{ github.run_number }}\"/" app/build.gradle
+          sed -i "s/versionName \"1.0\"/versionName \"$APP_VERSION\"/" app/build.gradle
           grep -E "versionCode|versionName" app/build.gradle
 
       - name: Compila APK
@@ -81,6 +88,11 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "v1.${{ github.run_number }}" build/Scontrini.apk \
-            --title "Scontrini 1.${{ github.run_number }}" \
-            --notes "Scarica Scontrini.apk dal telefono Android e aprilo per installare l'app."
+          # stessa versione gia' pubblicata (modifica senza cambio di numero): aggiorna solo il file
+          if gh release view "v$APP_VERSION" >/dev/null 2>&1; then
+            gh release upload "v$APP_VERSION" build/Scontrini.apk --clobber
+          else
+            gh release create "v$APP_VERSION" build/Scontrini.apk \
+              --title "Scontrini $APP_VERSION" \
+              --notes "Scarica Scontrini.apk dal telefono Android e aprilo per installare l'app."
+          fi

@@ -136,3 +136,4 @@ nav.tabs a.active { color: var(--accent); font-weight: 600; }
 .code-box input { margin-bottom: 8px; }
 .code-err { min-height: 1.2em; margin-bottom: 10px; color: var(--danger); font-size: .85rem; }
 .load-err { color: var(--danger); font-size: .9rem; }
+.app-version { text-align: center; color: var(--muted); font-size: .75rem; margin: 8px 0 4px; }
