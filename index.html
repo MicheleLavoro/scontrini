@@ -138,7 +138,16 @@
       const date = $('date').value;
       if (!date) return toast('Inserisci la data');
       if (!(amount > 0)) return toast('Inserisci il totale');
-      await ReceiptDB.add({ date, amount, shop: $('shop').value.trim(), image: currentImage });
+      $('save').disabled = true;
+      $('save').textContent = 'Salvataggio…';
+      try {
+        await ReceiptDB.add({ date, amount, shop: $('shop').value.trim(), image: currentImage });
+      } catch (err) {
+        return toast(err.message || 'Salvataggio non riuscito');
+      } finally {
+        $('save').disabled = false;
+        $('save').textContent = 'Salva scontrino';
+      }
       $('editor').classList.add('hidden');
       const [y, m, d] = date.split('-');
       toast(`Salvato: ${euro(amount)} del ${d}/${m}/${y}`);

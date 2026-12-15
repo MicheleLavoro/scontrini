@@ -1,37 +1,98 @@
-// Archivio locale degli scontrini (IndexedDB, resta nel browser del dispositivo)
-const DB_NAME = 'scontrini';
-const STORE = 'receipts';
+// Archivio condiviso degli scontrini: i dati stanno sul server, non sul telefono.
+// L'accesso richiede il codice comune, chiesto una volta e poi ricordato su questo dispositivo.
+const SERVER = (localStorage.getItem('scontrini-server') || 'https://scontrini.startit.net').replace(/\/$/, '');
+const CODE_KEY = 'scontrini-codice';
 
-function openDb() {
-  return new Promise((resolve, reject) => {
-    const req = indexedDB.open(DB_NAME, 1);
-    req.onupgradeneeded = () => {
-      const db = req.result;
-      if (!db.objectStoreNames.contains(STORE)) {
-        const s = db.createObjectStore(STORE, { keyPath: 'id', autoIncrement: true });
-        s.createIndex('date', 'date');
+class ServerError extends Error {}
+
+function askCode(message) {
+  return new Promise((resolve) => {
+    const box = document.createElement('div');
+    box.className = 'code-overlay';
+    box.innerHTML = `
+      <form class="card code-box">
+        <h2>Codice di accesso</h2>
+        <p>Inserisci il codice comune per vedere e salvare gli scontrini. Lo chiede solo la prima volta.</p>
+        <input type="password" autocomplete="current-password" required placeholder="Codice">
+        <div class="code-err"></div>
+        <button class="btn" type="submit">Entra</button>
+      </form>`;
+    const input = box.querySelector('input');
+    const err = box.querySelector('.code-err');
+    if (message) err.textContent = message;
+    box.querySelector('form').onsubmit = async (e) => {
+      e.preventDefault();
+      const code = input.value.trim();
+      if (!code) return;
+      err.textContent = 'Verifica…';
+      try {
+        const res = await fetch(`${SERVER}/api/ping`, { headers: { 'X-Codice': code } });
+        if (res.status === 401) { err.textContent = 'Codice non valido.'; input.select(); return; }
+        if (res.status === 429) { err.textContent = 'Troppi tentativi: riprova tra qualche minuto.'; return; }
+        if (!res.ok) throw new Error();
+        localStorage.setItem(CODE_KEY, code);
+        box.remove();
+        resolve(code);
+      } catch {
+        err.textContent = 'Server non raggiungibile: controlla la connessione.';
       }
     };
-    req.onsuccess = () => resolve(req.result);
-    req.onerror = () => reject(req.error);
+    document.body.appendChild(box);
+    input.focus();
   });
 }
 
-async function withStore(mode, fn) {
-  const db = await openDb();
-  return new Promise((resolve, reject) => {
-    const tx = db.transaction(STORE, mode);
-    const result = fn(tx.objectStore(STORE));
-    tx.oncomplete = () => resolve(result && 'result' in result ? result.result : result);
-    tx.onerror = () => reject(tx.error);
-  });
+let codePromise = null;
+function getCode(message) {
+  const saved = localStorage.getItem(CODE_KEY);
+  if (saved && !message) return Promise.resolve(saved);
+  if (!codePromise) codePromise = askCode(message).finally(() => { codePromise = null; });
+  return codePromise;
 }
 
-// receipt: { date: 'YYYY-MM-DD', amount: Number, shop: String, image: dataURL }
+async function api(path, options = {}) {
+  let code = await getCode();
+  for (let attempt = 0; attempt < 2; attempt++) {
+    let res;
+    try {
+      res = await fetch(SERVER + path, { ...options, headers: { ...(options.headers || {}), 'X-Codice': code } });
+    } catch {
+      throw new ServerError('Server non raggiungibile: controlla la connessione.');
+    }
+    if (res.status === 401) {
+      localStorage.removeItem(CODE_KEY);
+      code = await getCode('Il codice è cambiato o non è più valido: inseriscilo di nuovo.');
+      continue;
+    }
+    if (!res.ok) {
+      let msg = `Errore del server (${res.status})`;
+      try { msg = (await res.json()).errore || msg; } catch {}
+      throw new ServerError(msg);
+    }
+    return res;
+  }
+}
+
+const photoCache = new Map();
+
+// receipt: { id, date: 'YYYY-MM-DD', amount: Number, shop: String, hasImage: Boolean }
 const ReceiptDB = {
-  add: (r) => withStore('readwrite', (s) => s.add({ ...r, createdAt: Date.now() })),
-  remove: (id) => withStore('readwrite', (s) => s.delete(id)),
-  all: () => withStore('readonly', (s) => s.getAll()),
+  add: async (r) => (await api('/api/scontrini', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ date: r.date, amount: r.amount, shop: r.shop, image: r.image || '' }),
+  })).json(),
+  remove: async (id) => { await api(`/api/scontrini/${id}`, { method: 'DELETE' }); photoCache.delete(id); },
+  all: async () => (await api('/api/scontrini')).json(),
+  // Le foto si scaricano con il codice, quindi diventano indirizzi locali (blob:)
+  photo: (id) => {
+    if (!photoCache.has(id)) {
+      photoCache.set(id, api(`/api/scontrini/${id}/foto`)
+        .then((res) => res.blob()).then((b) => URL.createObjectURL(b))
+        .catch((e) => { photoCache.delete(id); throw e; }));
+    }
+    return photoCache.get(id);
+  },
 };
 
 const euro = (n) =>

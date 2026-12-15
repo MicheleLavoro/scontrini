@@ -22,6 +22,7 @@
   </header>
 
   <main>
+    <div class="card load-err hidden" id="loadErr"></div>
     <div class="card">
       <div class="month-head">
         <button id="prev" aria-label="Mese precedente">‹</button>
@@ -71,7 +72,13 @@
       new Date(y, m, 1).toLocaleDateString('it-IT', { month: 'long', year: 'numeric' });
 
     async function load() {
-      receipts = await ReceiptDB.all();
+      try {
+        receipts = await ReceiptDB.all();
+        $('loadErr').classList.add('hidden');
+      } catch (err) {
+        $('loadErr').textContent = err.message || 'Impossibile caricare gli scontrini';
+        $('loadErr').classList.remove('hidden');
+      }
       render();
     }
 
@@ -129,15 +136,17 @@
         const row = document.createElement('div');
         row.className = 'list-item';
         row.innerHTML = `
-          ${r.image ? `<img src="${r.image}" alt="">` : ''}
+          ${r.hasImage ? `<img alt="">` : ''}
           <div class="info"><b></b><small>${euro(r.amount)}</small></div>
           <button class="btn danger">Elimina</button>`;
         row.querySelector('b').textContent = r.shop || 'Scontrino';
         const img = row.querySelector('img');
-        if (img) img.onclick = () => showImage(r.image);
+        if (img) {
+          ReceiptDB.photo(r.id).then((url) => { img.src = url; img.onclick = () => showImage(url); }).catch(() => img.remove());
+        }
         row.querySelector('button').onclick = async () => {
           if (!confirm('Eliminare questo scontrino?')) return;
-          await ReceiptDB.remove(r.id);
+          try { await ReceiptDB.remove(r.id); } catch (err) { alert(err.message); }
           load();
         };
         box.appendChild(row);
