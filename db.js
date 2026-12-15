@@ -75,12 +75,14 @@ async function api(path, options = {}) {
 
 const photoCache = new Map();
 
-// receipt: { id, date: 'YYYY-MM-DD', amount: Number, shop: String, hasImage: Boolean }
+// receipt: { id, date: 'YYYY-MM-DD', time: 'HH:MM', amount: Number, vat: P.IVA negozio, number: n. documento, hasImage }
 const ReceiptDB = {
   add: async (r) => (await api('/api/scontrini', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ date: r.date, amount: r.amount, shop: r.shop, image: r.image || '' }),
+    body: JSON.stringify({
+      date: r.date, time: r.time || '', amount: r.amount, vat: r.vat || '', number: r.number || '', image: r.image || '',
+    }),
   })).json(),
   remove: async (id) => { await api(`/api/scontrini/${id}`, { method: 'DELETE' }); photoCache.delete(id); },
   all: async () => (await api('/api/scontrini')).json(),

@@ -95,6 +95,14 @@ WantedBy=multi-user.target
 EOF
 systemctl daemon-reload
 systemctl enable --quiet scontrini
+# copia di sicurezza del database prima di riavviare con una versione nuova del programma
+if [ -f /srv/scontrini/dati/scontrini.db ]; then
+  install -d -o scontrini -g scontrini -m 700 /srv/scontrini/copie
+  systemctl stop scontrini
+  cp -p /srv/scontrini/dati/scontrini.db "/srv/scontrini/copie/scontrini-$(date +%Y%m%d-%H%M%S).db"
+  ls -1t /srv/scontrini/copie/scontrini-*.db | tail -n +11 | xargs -r rm -f   # tiene le ultime 10
+  echo "Copia del database salvata in /srv/scontrini/copie"
+fi
 systemctl restart scontrini
 
 echo "== 6. sito nginx"

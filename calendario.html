@@ -137,9 +137,13 @@
         row.className = 'list-item';
         row.innerHTML = `
           ${r.hasImage ? `<img alt="">` : ''}
-          <div class="info"><b></b><small>${euro(r.amount)}</small></div>
+          <div class="info"><b></b><small></small><small></small></div>
           <button class="btn danger">Elimina</button>`;
-        row.querySelector('b').textContent = r.shop || 'Scontrino';
+        // riga 1: importo e ora; riga 2: numero; riga 3: P.IVA (o il negozio, per gli scontrini vecchi)
+        row.querySelector('b').textContent = euro(r.amount) + (r.time ? ` · ore ${r.time}` : '');
+        const [s1, s2] = row.querySelectorAll('small');
+        s1.textContent = r.number ? `N. ${r.number}` : 'N. —';
+        s2.textContent = r.vat ? `P.IVA ${r.vat}` : (r.shop || 'P.IVA —');
         const img = row.querySelector('img');
         if (img) {
           ReceiptDB.photo(r.id).then((url) => { img.src = url; img.onclick = () => showImage(url); }).catch(() => img.remove());

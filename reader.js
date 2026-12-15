@@ -167,16 +167,19 @@ const ReceiptReader = (() => {
     return deskewAndCrop(src, skewAngle(ink, w, h));
   }
 
-  // Seconda lettura dell'intestazione (nome del negozio): raddrizzata a parte,
-  // utile se lo scontrino è piegato o curvo
-  function header(preparedCanvas) {
+  // Lettura a parte di una fascia dello scontrino (da..a, in frazioni dell'altezza),
+  // raddrizzata per conto suo: utile se lo scontrino è piegato o curvo
+  const header = (c) => band(c, 0, 0.25);   // intestazione: P.IVA del negozio
+  const footer = (c) => band(c, 0.6, 1);    // fondo: data, ora, numero documento
+  function band(preparedCanvas, from, to) {
     const { width: w, height: h } = preparedCanvas;
+    const y0 = Math.round(h * from);
     const top = document.createElement('canvas');
-    top.width = w; top.height = Math.max(1, Math.round(h * 0.22));
-    top.getContext('2d').drawImage(preparedCanvas, 0, 0, w, top.height, 0, 0, w, top.height);
+    top.width = w; top.height = Math.max(1, Math.round(h * to) - y0);
+    top.getContext('2d').drawImage(preparedCanvas, 0, y0, w, top.height, 0, 0, w, top.height);
     const { ink } = inkOf(top);
     const r = deskewAndCrop(top, skewAngle(ink, top.width, top.height));
-    // ingrandisci: il nome è spesso in un carattere alto e stretto
+    // ingrandisci: aiuta con i caratteri piccoli o stretti
     const big = document.createElement('canvas');
     const k = Math.min(2, 1800 / r.canvas.width);
     big.width = Math.round(r.canvas.width * k); big.height = Math.round(r.canvas.height * k);
@@ -215,18 +218,6 @@ const ReceiptReader = (() => {
   let workerPromise = null;
   const getWorker = () => (workerPromise ||= Tesseract.createWorker('ita'));
 
-  // Confidenza OCR (0-100) della riga che contiene il nome trovato
-  function lineConfidence(data, shop) {
-    if (!shop || !data.lines) return 0;
-    const key = shop.toUpperCase().replace(/[^A-Z]/g, '');
-    let best = 0;
-    for (const l of data.lines) {
-      const t = (l.text || '').toUpperCase().replace(/[^A-Z]/g, '');
-      if (key && t.includes(key.slice(0, Math.max(3, key.length - 2)))) best = Math.max(best, l.confidence);
-    }
-    return best;
-  }
-
   // psm 3 = impaginazione automatica, psm 6 = blocco unico di testo
   async function ocr(worker, dataUrl, psm = '3') {
     await worker.setParameters({ tessedit_pageseg_mode: psm });
@@ -243,15 +234,20 @@ const ReceiptReader = (() => {
     const worker = await getWorker();
     step(0.35);
     const main = await ocr(worker, prepared.dataUrl, opts.psm || '6');
-    const result = parseReceipt(main.text);
-    step(0.75);
-    // seconda lettura dell'intestazione: tieni il nome letto con più sicurezza
-    try {
-      const head = await ocr(worker, header(prepared.canvas));
-      const shop2 = findShop(cleanLines(head.text));
-      const c1 = lineConfidence(main, result.shop), c2 = lineConfidence(head, shop2);
-      if (shop2 && (c2 > c1 || !result.shop)) result.shop = shop2;
-    } catch (e) { console.warn('Lettura intestazione non riuscita', e); }
+    step(0.6);
+    // seconda lettura dell'intestazione: la P.IVA del negozio è lì
+    let headText = '';
+    try { headText = (await ocr(worker, header(prepared.canvas))).text; }
+    catch (e) { console.warn('Lettura intestazione non riuscita', e); }
+    const result = parseReceipt(main.text, headText);
+    step(0.8);
+    // se manca qualcosa del fondo (data, ora, numero) rileggi la parte bassa a parte
+    if (!result.date || !result.time || !result.number) {
+      try {
+        const foot = parseReceipt((await ocr(worker, footer(prepared.canvas))).text);
+        for (const k of ['date', 'time', 'number']) if (!result[k] && foot[k]) result[k] = foot[k];
+      } catch (e) { console.warn('Lettura del fondo non riuscita', e); }
+    }
     step(1);
     return result;
   }
@@ -336,44 +332,76 @@ const ReceiptReader = (() => {
     return candidates.length ? candidates[0].iso : null;
   }
 
-  function findShop(lines) {
-    const skip = /(DOCUMENTO|COMMERCIALE|SCONTRINO|FISCALE|VENDITA|PRESTAZIONE|BENVENUT|GRAZIE|DESCRIZIONE)/i;
-    const address = /\b(VIA|V\.LE|VIALE|PIAZZA|P\.ZZA|CORSO|C\.SO|LARGO|STRADA|LOC\.|P\.?\s?IVA|PART\.?\s?IVA|PARTITA|C\.F\.|COD\.|TEL)\b|\d{5}/i;
-    // il nome del negozio è in cima, sopra il primo indirizzo / partita IVA
-    const top = lines.slice(0, 8);
-    const addrIdx = top.findIndex((l) => address.test(l));
-    const pool = (addrIdx > 0 ? top.slice(0, addrIdx) : top.slice(0, 3)).filter((l) => !skip.test(l) && !address.test(l));
-    const clean = (l) => l.replace(/[^\p{L}\p{N}\s.&'’-]/gu, ' ').replace(/\s+/g, ' ').trim();
-    const scoreOf = (l) => {
-      const c = clean(l), letters = (c.match(/\p{L}/gu) || []).length;
-      if (letters < 3) return 0;
-      const words = c.split(' ').filter((w) => w.length >= 2).length;
-      return letters / Math.max(1, c.length) + (c === c.toUpperCase() ? 0.3 : 0) + (words >= 2 ? 0.2 : 0);
-    };
-    const best = pool.map((l) => ({ l, s: scoreOf(l) })).filter((x) => x.s > 0.6).sort((a, b) => b.s - a.s)[0];
-    return best ? tidyShop(clean(best.l)).slice(0, 40) : '';
+  // Lettere che l'OCR scambia per cifre dentro i numeri
+  const toDigits = (s) => s.replace(/[Oo]/g, '0').replace(/[Il|]/g, '1').replace(/S/g, '5').replace(/B/g, '8').replace(/Z/g, '2');
+
+  // Partita IVA italiana: 11 cifre con cifra di controllo
+  function validVat(v) {
+    if (!/^\d{11}$/.test(v) || /^0{11}$/.test(v)) return false;
+    let s = 0;
+    for (let i = 0; i < 10; i++) {
+      let d = +v[i];
+      if (i % 2) { d *= 2; if (d > 9) d -= 9; }
+      s += d;
+    }
+    return (10 - (s % 10)) % 10 === +v[10];
   }
 
-  // Toglie i caratteri spuri ai bordi ("' L'ALTRO CAFFE SRL I") e corregge le sigle societarie
-  function tidyShop(s) {
-    const words = s.split(' ').filter(Boolean);
-    while (words.length > 1 && words[0].replace(/[^\p{L}\p{N}]/gu, '').length <= 1 && words[0] !== '&') words.shift();
-    while (words.length > 1 && words[words.length - 1].replace(/[^\p{L}\p{N}]/gu, '').length <= 1) words.pop();
-    const forms = ['SRL', 'SPA', 'SNC', 'SAS', 'SRLS'];
-    if (words.length > 1) {
-      const last = words[words.length - 1].toUpperCase().replace(/\./g, '');
-      const fix = forms.find((f) => last.length >= 3 && lev(last, f) <= 1);
-      if (fix) words[words.length - 1] = fix;
-    }
-    return words.join(' ').replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}.]+$/gu, '');
+  // P.IVA del negozio: sta in cima. Più in basso può esserci quella del cliente
+  // (scontrino intestato all'azienda), che va ignorata.
+  function findVat(text, headText = '') {
+    const vatsIn = (t) => {
+      const out = [];
+      // 11 cifre, anche spezzate da spazi ("03 707300160") o con lettere scambiate
+      for (const m of t.matchAll(/(?<![0-9A-Z])[0-9OoIlSBZ|](?:\s?[0-9OoIlSBZ|]){10}(?![0-9])/g)) {
+        const v = toDigits(m[0].replace(/\s/g, ''));
+        if (validVat(v)) out.push({ v, idx: m.index });
+      }
+      return out;
+    };
+    // fine dell'intestazione: da qui in giù iniziano articoli e dati del cliente
+    const endHead = (t) => {
+      const m = t.match(/DOCUMENTO\s*COMMERCIALE|DESCRIZIONE|SCONTRINO|PREZZO/i);
+      return m ? m.index : t.length;
+    };
+    const fromHead = vatsIn(headText.slice(0, endHead(headText)));
+    if (fromHead.length) return fromHead[0].v;
+    const fromMain = vatsIn(text).filter((x) => x.idx < endHead(text));
+    return fromMain.length ? fromMain[0].v : '';
+  }
+
+  // Ora: quella scritta accanto alla data (es. "17-11-2026 13:15"), altrimenti la prima hh:mm
+  function findTime(text) {
+    const valid = (h, m) => +h < 24 && +m < 60;
+    const nearDate = /\d{1,2}\s?[\/\-.]\s?\d{1,2}\s?[\/\-.]\s?\d{2,4}\D{1,6}(\d{1,2})\s?[:.]\s?(\d{2})(?!\d)/.exec(text);
+    if (nearDate && valid(nearDate[1], nearDate[2])) return `${nearDate[1].padStart(2, '0')}:${nearDate[2]}`;
+    for (const m of text.matchAll(/(?<![\d,.])(\d{1,2})\s?:\s?(\d{2})(?![\d,])/g))
+      if (valid(m[1], m[2])) return `${m[1].padStart(2, '0')}:${m[2]}`;
+    return '';
+  }
+
+  // Numero del documento: "DOCUMENTO N. 0230-0012", "DOC. N. 123", "SCONTRINO N. 45"
+  function findNumber(text) {
+    const m = /(?:DOC(?:UMENTO)?|SCONTRINO|DOC\.)\s*[.:]?\s*N\s*[.°º:o]?\s*[.:]?\s*([0-9OoIlSBZ|]{1,6}(?:\s?[-\/]\s?[0-9OoIlSBZ|]{1,6})?)/i.exec(text);
+    if (m) return toDigits(m[1]).replace(/\s/g, '');
+    // senza scritta davanti: il tipico formato "chiusura-numero" (0230-0012) su una riga a sé
+    const n = /(?:^|\n)[^\n\d]{0,20}(\d{4})\s?-\s?(\d{4})\s*(?:\n|$)/.exec(text);
+    return n ? `${n[1]}-${n[2]}` : '';
   }
 
   const cleanLines = (text) => fixDigits(text).split('\n').map((l) => l.trim()).filter(Boolean);
 
-  function parseReceipt(text) {
+  function parseReceipt(text, headText = '') {
     const lines = cleanLines(text);
-    return { shop: findShop(lines), date: findDate(fixDigits(text)), amount: findTotal(lines) };
+    const fixed = fixDigits(text);
+    return {
+      vat: findVat(text, headText),
+      number: findNumber(text),
+      date: findDate(fixed),
+      time: findTime(fixed),
+      amount: findTotal(lines),
+    };
   }
 
-  return { read, parseReceipt, prepare, header, findShop, cleanLines, ocr };
+  return { read, parseReceipt, prepare, header, footer, cleanLines, ocr, validVat };
 })();

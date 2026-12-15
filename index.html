@@ -19,7 +19,7 @@
 <body>
   <header>
     <h1>Nuovo scontrino</h1>
-    <p>Fotografa lo scontrino: negozio, data e totale vengono letti in automatico.</p>
+    <p>Fotografa lo scontrino: P.IVA, numero, data, ora e importo vengono letti in automatico.</p>
   </header>
 
   <main>
@@ -35,13 +35,25 @@
       <div class="status" id="status"></div>
       <div class="progress" id="progressWrap"><div id="progress"></div></div>
 
-      <label for="shop">Negozio</label>
-      <input id="shop" type="text" placeholder="es. Supermercato">
+      <label for="vat">P.IVA del negozio</label>
+      <input id="vat" type="text" inputmode="numeric" maxlength="11" placeholder="11 cifre">
+      <div class="field-warn hidden" id="vatWarn">Controlla la P.IVA: le cifre non tornano.</div>
 
-      <label for="date">Data dello scontrino</label>
-      <input id="date" type="date">
+      <label for="number">Numero scontrino</label>
+      <input id="number" type="text" maxlength="30" placeholder="es. 0230-0012">
 
-      <label for="amount">Totale (€)</label>
+      <div class="row2">
+        <div>
+          <label for="date">Data</label>
+          <input id="date" type="date">
+        </div>
+        <div>
+          <label for="time">Ora</label>
+          <input id="time" type="time">
+        </div>
+      </div>
+
+      <label for="amount">Importo pagato (€)</label>
       <input id="amount" type="number" step="0.01" min="0" inputmode="decimal" placeholder="0,00">
 
       <div style="margin-top:16px">
@@ -81,8 +93,8 @@
       currentImage = toJpeg(img, 1000, 0.7);           // copia leggera da conservare
       $('preview').src = currentImage;
       $('editor').classList.remove('hidden');
-      $('shop').value = '';
-      $('amount').value = '';
+      for (const id of ['vat', 'number', 'time', 'amount']) $(id).value = '';
+      checkVat();
       $('date').value = todayIso();
       $('save').disabled = true;
       $('editor').scrollIntoView({ behavior: 'smooth' });
@@ -113,13 +125,18 @@
       $('progress').style.width = '0%';
       try {
         const r = await ReceiptReader.read(img, (p) => { $('progress').style.width = Math.round(p * 100) + '%'; });
-        if (r.shop) $('shop').value = r.shop;
+        if (r.vat) $('vat').value = r.vat;
+        if (r.number) $('number').value = r.number;
         if (r.date) $('date').value = r.date;
+        if (r.time) $('time').value = r.time;
         if (r.amount != null) $('amount').value = r.amount.toFixed(2);
+        checkVat();
         const missing = [];
-        if (!r.shop) missing.push('negozio');
+        if (!r.vat) missing.push('P.IVA');
+        if (!r.number) missing.push('numero');
         if (!r.date) missing.push('data');
-        if (r.amount == null) missing.push('totale');
+        if (!r.time) missing.push('ora');
+        if (r.amount == null) missing.push('importo');
         $('status').textContent = missing.length
           ? `Non sono riuscito a leggere: ${missing.join(', ')}. Inseriscilo a mano.`
           : 'Fatto! Controlla i valori e salva.';
@@ -136,12 +153,17 @@
     $('save').onclick = async () => {
       const amount = parseFloat(String($('amount').value).replace(',', '.'));
       const date = $('date').value;
+      const vat = $('vat').value.replace(/\D/g, '');
       if (!date) return toast('Inserisci la data');
-      if (!(amount > 0)) return toast('Inserisci il totale');
+      if (!(amount > 0)) return toast("Inserisci l'importo");
+      if (vat && vat.length !== 11) return toast('La P.IVA deve avere 11 cifre');
+      if (vat && !ReceiptReader.validVat(vat) && !confirm('La P.IVA non sembra corretta. Salvare comunque?')) return;
       $('save').disabled = true;
       $('save').textContent = 'Salvataggio…';
       try {
-        await ReceiptDB.add({ date, amount, shop: $('shop').value.trim(), image: currentImage });
+        await ReceiptDB.add({
+          date, time: $('time').value, amount, vat, number: $('number').value.trim(), image: currentImage,
+        });
       } catch (err) {
         return toast(err.message || 'Salvataggio non riuscito');
       } finally {
@@ -152,6 +174,13 @@
       const [y, m, d] = date.split('-');
       toast(`Salvato: ${euro(amount)} del ${d}/${m}/${y}`);
     };
+
+    // Avviso se la P.IVA scritta o letta non supera la cifra di controllo
+    function checkVat() {
+      const v = $('vat').value.replace(/\D/g, '');
+      $('vatWarn').classList.toggle('hidden', !v || (v.length === 11 && ReceiptReader.validVat(v)));
+    }
+    $('vat').oninput = checkVat;
 
     function toast(msg) {
       const t = $('toast');
