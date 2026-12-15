@@ -9,7 +9,8 @@
 #   3. copia il programma in /opt/scontrini e crea la cartella dati /srv/scontrini
 #   4. chiede il codice comune (non viene mostrato ne' salvato in chiaro: solo la sua impronta)
 #   5. crea e avvia il servizio "scontrini" (ascolta solo su 127.0.0.1:8100)
-#   6. prepara il sito nginx per scontrini.startit.net sulla porta 443
+#      e, se c'e' la cartella app/ accanto allo script, copia l'app in /opt/scontrini/app
+#   6. prepara il sito nginx per scontrini.startit.net sulla porta 443 (app + /api/)
 #      (si attiva quando il certificato e' presente: vedi installa-certificato.sh)
 #   7. apre la porta 443 nel firewall ufw
 # Si puo' rieseguire: non cancella i dati esistenti.
@@ -33,6 +34,17 @@ echo "== 3. programma e dati"
 install -d -o root -g root -m 755 /opt/scontrini
 install -o root -g root -m 644 scontrini_server.py /opt/scontrini/scontrini_server.py
 install -d -o scontrini -g scontrini -m 700 /srv/scontrini /srv/scontrini/dati
+# L'app (pagine, script, icone) servita da nginx su https://scontrini.startit.net/
+if [ -f app/index.html ]; then
+  rm -rf /opt/scontrini/app.nuova
+  cp -r app /opt/scontrini/app.nuova
+  chown -R root:root /opt/scontrini/app.nuova
+  find /opt/scontrini/app.nuova -type d -exec chmod 755 {} +
+  find /opt/scontrini/app.nuova -type f -exec chmod 644 {} +
+  rm -rf /opt/scontrini/app
+  mv /opt/scontrini/app.nuova /opt/scontrini/app
+  echo "App copiata in /opt/scontrini/app"
+fi
 
 echo "== 4. codice comune"
 if [ -f /etc/scontrini.env ] && [ "${CAMBIA_CODICE:-}" != "1" ]; then
@@ -107,8 +119,18 @@ server {
         proxy_read_timeout 60s;
     }
 
+    # L'app: pagine e file statici
+    root /opt/scontrini/app;
+    index index.html;
     location / {
-        return 404;
+        try_files $uri $uri/ =404;
+        add_header Cache-Control "no-cache" always;
+        add_header Strict-Transport-Security "max-age=31536000" always;
+    }
+    location = /manifest.webmanifest {
+        default_type application/manifest+json;
+        add_header Cache-Control "no-cache" always;
+        add_header Strict-Transport-Security "max-age=31536000" always;
     }
 }
 EOF
