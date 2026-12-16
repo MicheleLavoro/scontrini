@@ -73,6 +73,19 @@ async function api(path, options = {}) {
   }
 }
 
+// All'apertura di ogni pagina: senza codice valido non si vede nulla
+document.addEventListener('DOMContentLoaded', async () => {
+  const saved = localStorage.getItem(CODE_KEY);
+  if (!saved) return getCode();
+  try {
+    const res = await fetch(`${SERVER}/api/ping`, { headers: { 'X-Codice': saved } });
+    if (res.status === 401) {
+      localStorage.removeItem(CODE_KEY);
+      getCode('Il codice è cambiato o non è più valido: inseriscilo di nuovo.');
+    }
+  } catch { /* server non raggiungibile: lo segnala la pagina quando servono i dati */ }
+});
+
 const photoCache = new Map();
 
 // receipt: { id, date: 'YYYY-MM-DD', time: 'HH:MM', amount: Number, vat: P.IVA negozio, number: n. documento, hasImage }

@@ -128,7 +128,7 @@ nav.tabs a.active { color: var(--accent); font-weight: 600; }
 /* Codice di accesso al server */
 .code-overlay {
   position: fixed; inset: 0; z-index: 50; display: flex; align-items: center; justify-content: center;
-  padding: 20px; background: rgba(0, 0, 0, .55);
+  padding: 20px; background: var(--bg);   /* copre tutta la pagina finché non c è il codice */
 }
 .code-box { width: 100%; max-width: 360px; margin: 0; }
 .code-box h2 { margin: 0 0 6px; font-size: 1.2rem; }
