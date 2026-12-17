@@ -138,7 +138,10 @@
         row.innerHTML = `
           ${r.hasImage ? `<img alt="">` : ''}
           <div class="info"><b></b><small></small><small></small><small></small></div>
-          <button class="btn danger">Elimina</button>`;
+          <div class="item-actions">
+            <button class="btn small recheck">Ricontrolla</button>
+            <button class="btn danger del">Elimina</button>
+          </div>`;
         // riga 1: importo e ora; poi numero, P.IVA (o il negozio, per gli scontrini vecchi), chi l'ha caricato
         row.querySelector('b').textContent = euro(r.amount) + (r.time ? ` · ore ${r.time}` : '') +
           (r.category ? ` · ${r.category}` : '');
@@ -150,7 +153,8 @@
         if (img) {
           ReceiptDB.photo(r.id).then((url) => { img.src = url; img.onclick = () => showImage(url); }).catch(() => img.remove());
         }
-        row.querySelector('button').onclick = async () => {
+        row.querySelector('.recheck').onclick = () => recheck(r);
+        row.querySelector('.del').onclick = async () => {
           if (!confirm('Eliminare questo scontrino?')) return;
           try { await ReceiptDB.remove(r.id); } catch (err) { alert(err.message); }
           load();
@@ -182,6 +186,154 @@
       lb.innerHTML = `<img src="${src}" alt="Scontrino">`;
       lb.onclick = () => lb.remove();
       document.body.appendChild(lb);
+    }
+
+    // ---- Ricontrolla: rilegge la foto da capo, propone i dati giusti e si possono correggere a mano ----
+    let lettore = null;
+    const caricaScript = (src) => new Promise((ok, ko) => {
+      const s = document.createElement('script');
+      s.src = src; s.onload = ok; s.onerror = () => ko(new Error('Lettore non disponibile: controlla la connessione.'));
+      document.head.appendChild(s);
+    });
+    // il lettore (Tesseract + reader.js) si carica solo quando serve, così il calendario resta veloce
+    const getLettore = () => (lettore ||= (async () => {
+      if (!window.Tesseract) await caricaScript('https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js');
+      // reader.js dichiara "const ReceiptReader": non finisce in window, si controlla con typeof
+      if (typeof ReceiptReader === 'undefined') await caricaScript('reader.js');
+      return ReceiptReader;
+    })().catch((e) => { lettore = null; throw e; }));
+
+    const CAMPI_FIX = [
+      { k: 'vat', nome: 'P.IVA del negozio', tipo: 'text', attr: 'inputmode="numeric" maxlength="11" placeholder="11 cifre"' },
+      { k: 'number', nome: 'Numero scontrino', tipo: 'text', attr: 'maxlength="30" placeholder="es. 0230-0012"' },
+      { k: 'date', nome: 'Data', tipo: 'date', attr: '' },
+      { k: 'time', nome: 'Ora', tipo: 'time', attr: '' },
+      { k: 'amount', nome: 'Importo pagato (€)', tipo: 'number', attr: 'step="0.01" min="0" inputmode="decimal"' },
+    ];
+    const mostra = (k, v) => (v == null || v === '' ? '—'
+      : k === 'amount' ? euro(v) : k === 'date' ? v.split('-').reverse().join('/') : v);
+
+    async function recheck(r) {
+      const box = document.createElement('div');
+      box.className = 'code-overlay';
+      box.innerHTML = `
+        <div class="card code-box recheck-box">
+          <h2>Ricontrolla scontrino</h2>
+          <img class="preview" alt="Scontrino">
+          <div class="status"></div>
+          <div class="progress mini"><div></div></div>
+          <div class="fields"></div>
+          <label>Categoria</label><select class="f-category"></select>
+          <label>Caricato da</label><select class="f-user"></select>
+          <button class="btn save">Salva correzione</button>
+          <button class="btn secondary close">Annulla</button>
+        </div>`;
+      document.body.appendChild(box);
+      const q = (s) => box.querySelector(s);
+      const status = (t) => { q('.status').textContent = t; };
+      let annullato = false;
+      q('.close').onclick = () => { annullato = true; box.remove(); };
+
+      // modulo con i dati salvati
+      q('.fields').innerHTML = CAMPI_FIX.map((c) => `
+        <label>${c.nome}</label>
+        <input class="f-${c.k}" type="${c.tipo}" ${c.attr}>
+        <div class="field-note hidden n-${c.k}"></div>`).join('');
+      for (const c of CAMPI_FIX) q(`.f-${c.k}`).value = c.k === 'amount' ? r.amount.toFixed(2) : (r[c.k] || '');
+      q('.f-category').innerHTML = '<option value="">—</option>' + CATEGORIE.map((c) => `<option>${c}</option>`).join('');
+      q('.f-category').value = r.category || '';
+      q('.f-user').innerHTML = '<option value="">—</option>' + UTENTI.map((u) => `<option>${u}</option>`).join('');
+      q('.f-user').value = r.user || '';
+
+      q('.save').onclick = async () => {
+        const v = (k) => q(`.f-${k}`).value.trim();
+        const amount = parseFloat(v('amount').replace(',', '.'));
+        const vat = v('vat').replace(/\D/g, '');
+        if (!v('date')) return alert('Inserisci la data');
+        if (!(amount > 0)) return alert("Inserisci l'importo");
+        if (vat && vat.length !== 11) return alert('La P.IVA deve avere 11 cifre');
+        if (vat && typeof ReceiptReader !== 'undefined' && !ReceiptReader.validVat(vat) && !confirm('La P.IVA non sembra corretta. Salvare comunque?')) return;
+        q('.save').disabled = true;
+        try {
+          await ReceiptDB.update(r.id, {
+            date: v('date'), time: v('time'), amount, vat, number: v('number'),
+            category: q('.f-category').value, user: q('.f-user').value,
+          });
+          annullato = true;
+          box.remove();
+          selected = v('date');
+          const [yy, mm] = selected.split('-').map(Number);
+          view = { y: yy, m: mm - 1 };
+          load();
+        } catch (err) { alert(err.message); q('.save').disabled = false; }
+      };
+
+      if (!r.hasImage) { status('Questo scontrino non ha la foto: correggi i dati a mano.'); q('.progress').remove(); return; }
+
+      // rilettura da capo della foto, con tutti i tentativi
+      status('Rileggo lo scontrino…');
+      const bar = q('.progress > div');
+      try {
+        const url = await ReceiptDB.photo(r.id);
+        q('.preview').src = url;
+        q('.preview').onclick = () => showImage(url);
+        const reader = await getLettore();
+        const img = await new Promise((ok, ko) => { const i = new Image(); i.onload = () => ok(i); i.onerror = ko; i.src = url; });
+        const res = await reader.read(img, (p, info) => {
+          bar.style.width = `${Math.round(p * 100)}%`;
+          if (info && !annullato) status(`Rileggo lo scontrino… (tentativo ${info.tentativo}: ${info.nome})`);
+        });
+        if (annullato) return;
+        q('.progress').remove();
+        // Cosa fare con un valore riletto diverso da quello salvato:
+        // - il dato mancava: si compila
+        // - importo che torna con l'IVA stampata: si corregge (controllo sicuro)
+        // - altrimenti (anche se confermato) è solo una proposta con il tasto "Usa": anche la
+        //   rilettura può sbagliare, e un dato giusto non deve cambiare da solo
+        const cambiati = [], proposte = [];
+        const metti = (c, nuovo, nota) => {
+          q(`.f-${c.k}`).value = c.k === 'amount' ? nuovo.toFixed(2) : nuovo;
+          q(`.f-${c.k}`).classList.add('changed');
+          const n = q(`.n-${c.k}`);
+          n.textContent = nota;
+          n.classList.remove('hidden');
+        };
+        for (const c of CAMPI_FIX) {
+          const nuovo = res[c.k], vecchio = r[c.k];
+          if (nuovo == null || nuovo === '') continue;
+          const uguale = c.k === 'amount' ? Math.abs(nuovo - vecchio) < 0.005 : String(nuovo) === String(vecchio || '');
+          if (uguale) continue;
+          const nome = c.nome.replace(' (€)', '').toLowerCase();
+          if (!vecchio) {
+            metti(c, nuovo, 'Mancava: letto dalla rilettura');
+            cambiati.push(nome);
+          } else if (c.k === 'amount' && res.amountCheckedWithIva) {
+            metti(c, nuovo, `Corretto: torna con l'IVA stampata (prima: ${mostra(c.k, vecchio)})`);
+            cambiati.push(nome);
+          } else if (c.k === 'vat' || res.confirmed[c.k]) {   // la P.IVA esce solo se confermata
+            const n = q(`.n-${c.k}`);
+            n.innerHTML = '';
+            n.append(`La rilettura dice ${mostra(c.k, nuovo)} `);
+            const usa = document.createElement('button');
+            usa.className = 'btn small secondary';
+            usa.textContent = 'Usa';
+            usa.onclick = () => metti(c, nuovo, `Cambiato (prima: ${mostra(c.k, vecchio)})`);
+            n.append(usa);
+            n.classList.remove('hidden');
+            proposte.push(nome);
+          }
+        }
+        const frasi = [];
+        if (cambiati.length) frasi.push(`Ho corretto: ${cambiati.join(', ')}.`);
+        if (proposte.length) frasi.push(`Da verificare sulla foto: ${proposte.join(', ')} (tocca "Usa" se la rilettura ha ragione).`);
+        status(frasi.length
+          ? `${frasi.join(' ')} Poi salva.`
+          : 'Rilettura uguale ai dati salvati. Se qualcosa è ancora sbagliato, correggilo qui sotto e salva.');
+      } catch (err) {
+        if (annullato) return;
+        q('.progress')?.remove();
+        status(`${err.message || 'Rilettura non riuscita'}: correggi i dati a mano.`);
+      }
     }
 
     $('prev').onclick = () => { view.m--; if (view.m < 0) { view.m = 11; view.y--; } render(); };

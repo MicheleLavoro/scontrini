@@ -155,6 +155,15 @@ const ReceiptDB = {
       user: r.user || '', category: r.category || '', image: r.image || '',
     }),
   })).json(),
+  // Correzione dei dati di uno scontrino già salvato (la foto resta quella)
+  update: async (id, r) => (await api(`/api/scontrini/${id}`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      date: r.date, time: r.time || '', amount: r.amount, vat: r.vat || '', number: r.number || '',
+      user: r.user || '', category: r.category || '',
+    }),
+  })).json(),
   remove: async (id) => { await api(`/api/scontrini/${id}`, { method: 'DELETE' }); photoCache.delete(id); },
   all: async () => (await api('/api/scontrini')).json(),
   // Le foto si scaricano con il codice, quindi diventano indirizzi locali (blob:)

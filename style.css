@@ -175,3 +175,15 @@ nav.tabs a.active { color: var(--accent); font-weight: 600; }
 .queue-item .btn { width: auto; padding: 8px 14px; flex: none; }
 .progress.mini { height: 4px; margin-top: 6px; }
 .progress.mini > div { transition: width .3s; }
+
+/* Ricontrolla scontrino (calendario) */
+.item-actions { display: flex; flex-direction: column; gap: 6px; align-items: stretch; }
+.btn.small { width: auto; padding: 6px 10px; font-size: .85rem; line-height: 1.2; color: #fff; }
+.btn.small.secondary { color: var(--accent); }
+.code-overlay:has(.recheck-box) { align-items: flex-start; overflow-y: auto; }
+.recheck-box { max-width: 420px; margin: 8px 0 24px; }
+.recheck-box .btn.save { margin-top: 16px; }
+.recheck-box .btn.close { margin-top: 8px; }
+.recheck-box input.changed { border-color: var(--accent); background: var(--accent-soft); }
+.field-note { color: var(--accent); font-size: .8rem; margin-top: 4px; }
+.field-note .btn.small { margin-left: 6px; padding: 2px 10px; }

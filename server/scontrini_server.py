@@ -18,6 +18,7 @@ API:
   GET    /api/scontrini             elenco (senza foto)
   POST   /api/scontrini             {date, time, amount, vat, number, user, category, image: dataURL jpeg}
   GET    /api/scontrini/<id>/foto   foto jpeg
+  PUT    /api/scontrini/<id>        correzione dei dati (la foto resta)
   DELETE /api/scontrini/<id>        elimina scontrino e foto
 """
 import base64
@@ -78,6 +79,36 @@ def init():
                 con.execute(f"ALTER TABLE scontrini ADD COLUMN {col} TEXT NOT NULL DEFAULT ''")
 
 
+
+def valida(d):
+    """Controlla i dati di uno scontrino (nuovo o corretto); errore se qualcosa non va."""
+    date = str(d.get('date', ''))
+    time.strptime(date, '%Y-%m-%d')
+    if not DATE_RE.match(date):
+        raise ValueError
+    amount = round(float(d.get('amount')), 2)
+    if not (0 < amount < 1_000_000):
+        raise ValueError
+    shop = str(d.get('shop') or '').strip()[:120]
+    vat = re.sub(r'\s', '', str(d.get('vat') or ''))
+    if vat and not re.fullmatch(r'\d{11}', vat):
+        raise ValueError
+    number = str(d.get('number') or '').strip()[:30]
+    if number and not re.fullmatch(r'[0-9A-Za-z][0-9A-Za-z\-/ .]*', number):
+        raise ValueError
+    user = re.sub(r'\s+', ' ', str(d.get('user') or '')).strip()[:60]
+    if user and not re.fullmatch(r"[^\W\d_][\w '’.-]*", user):
+        raise ValueError
+    category = str(d.get('category') or '').strip()
+    if category and category not in CATEGORIE:
+        raise ValueError
+    hhmm = str(d.get('time') or '').strip()
+    if hhmm:
+        time.strptime(hhmm, '%H:%M')
+        if not re.fullmatch(r'\d{2}:\d{2}', hhmm):
+            raise ValueError
+    return date, hhmm, amount, vat, number, shop, user, category
+
 class Handler(BaseHTTPRequestHandler):
     server_version = 'Scontrini'
     sys_version = ''
@@ -89,7 +120,7 @@ class Handler(BaseHTTPRequestHandler):
     def cors(self):
         # L'app gira su GitHub Pages e nell'APK: l'accesso e' protetto dal codice, non dall'origine
         self.send_header('Access-Control-Allow-Origin', '*')
-        self.send_header('Access-Control-Allow-Methods', 'GET, POST, DELETE, OPTIONS')
+        self.send_header('Access-Control-Allow-Methods', 'GET, POST, PUT, DELETE, OPTIONS')
         self.send_header('Access-Control-Allow-Headers', 'Content-Type, X-Codice')
         self.send_header('Access-Control-Max-Age', '86400')
 
@@ -172,31 +203,7 @@ class Handler(BaseHTTPRequestHandler):
             return
         try:
             d = self.leggi_json()
-            date = str(d.get('date', ''))
-            time.strptime(date, '%Y-%m-%d')
-            if not DATE_RE.match(date):
-                raise ValueError
-            amount = round(float(d.get('amount')), 2)
-            if not (0 < amount < 1_000_000):
-                raise ValueError
-            shop = str(d.get('shop') or '').strip()[:120]
-            vat = re.sub(r'\s', '', str(d.get('vat') or ''))
-            if vat and not re.fullmatch(r'\d{11}', vat):
-                raise ValueError
-            number = str(d.get('number') or '').strip()[:30]
-            if number and not re.fullmatch(r'[0-9A-Za-z][0-9A-Za-z\-/ .]*', number):
-                raise ValueError
-            user = re.sub(r'\s+', ' ', str(d.get('user') or '')).strip()[:60]
-            if user and not re.fullmatch(r"[^\W\d_][\w '’.-]*", user):
-                raise ValueError
-            category = str(d.get('category') or '').strip()
-            if category and category not in CATEGORIE:
-                raise ValueError
-            hhmm = str(d.get('time') or '').strip()
-            if hhmm:
-                time.strptime(hhmm, '%H:%M')
-                if not re.fullmatch(r'\d{2}:\d{2}', hhmm):
-                    raise ValueError
+            date, hhmm, amount, vat, number, shop, user, category = valida(d)
         except Exception:
             return self.reply(400, {'errore': 'Dati non validi (data, ora, importo, P.IVA o numero)'})
 
@@ -219,6 +226,25 @@ class Handler(BaseHTTPRequestHandler):
                               'VALUES (?,?,?,?,?,?,?,?,?,?)',
                               (date, hhmm, amount, vat, number, shop, user, category, nome_foto, int(time.time() * 1000)))
         self.reply(201, {'id': cur.lastrowid})
+
+    def do_PUT(self):
+        m = ID_RE.match(self.path.split('?')[0])
+        if not m or m.group(2):
+            return self.reply(404, {'errore': 'Non trovato'})
+        if not self.autorizzato():
+            return
+        try:
+            d = self.leggi_json()
+            date, hhmm, amount, vat, number, shop, user, category = valida(d)
+        except Exception:
+            return self.reply(400, {'errore': 'Dati non validi (data, ora, importo, P.IVA o numero)'})
+        with db() as con:
+            r = con.execute('SELECT shop FROM scontrini WHERE id=?', (int(m.group(1)),)).fetchone()
+            if not r:
+                return self.reply(404, {'errore': 'Scontrino non trovato'})
+            con.execute('UPDATE scontrini SET date=?, time=?, amount=?, vat=?, number=?, user=?, category=? WHERE id=?',
+                        (date, hhmm, amount, vat, number, user, category, int(m.group(1))))
+        self.reply(200, {'ok': True})
 
     def do_DELETE(self):
         m = ID_RE.match(self.path.split('?')[0])
