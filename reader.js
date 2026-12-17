@@ -1,5 +1,5 @@
 // Lettura dello scontrino, tutta sul telefono e gratuita (Tesseract.js).
-// Estrae SOLO negozio, data e totale.
+// Estrae P.IVA del negozio, numero del documento, data, ora e importo.
 // Passi: 1) isola la carta dal tavolo  2) binarizzazione adattiva  3) raddrizza  4) OCR  5) regole sul testo
 
 const ReceiptReader = (() => {
@@ -20,39 +20,58 @@ const ReceiptReader = (() => {
     for (let i = 0, j = 0; j < w * h; i += 4, j++) lum[j] = 0.299 * p[i] + 0.587 * p[i + 1] + 0.114 * p[i + 2];
     const sorted = Array.from(lum).sort((a, b) => a - b);
     const bright = sorted[Math.floor(sorted.length * 0.95)];
+    // bilanciamento del bianco: con luce calda o fredda la carta sembra "colorata".
+    // Il colore medio delle parti più chiare (la carta) diventa il riferimento neutro.
+    const ref = [0, 0, 0]; let nRef = 0;
+    for (let i = 0, j = 0; j < w * h; i += 4, j++)
+      if (lum[j] >= bright) { ref[0] += p[i]; ref[1] += p[i + 1]; ref[2] += p[i + 2]; nRef++; }
+    const top = Math.max(...ref) || 1;
+    const gain = ref.map((v) => (nRef && v > 0 ? top / v : 1));
     for (let i = 0, j = 0; j < w * h; i += 4, j++) {
-      const mx = Math.max(p[i], p[i + 1], p[i + 2]), mn = Math.min(p[i], p[i + 1], p[i + 2]);
+      const r = p[i] * gain[0], g = p[i + 1] * gain[1], bl = p[i + 2] * gain[2];
+      const mx = Math.max(r, g, bl), mn = Math.min(r, g, bl);
       const sat = mx ? (mx - mn) / mx : 0;
       paper[j] = sat < 0.16 && lum[j] > Math.max(75, bright * 0.4) ? 1 : 0;
     }
-    // componente connessa più grande
+    // componenti connesse della carta
     const label = new Int32Array(w * h).fill(-1);
-    let best = -1, bestSize = 0;
+    const comps = [];   // { id, size, x0, x1 }
     const stack = [];
     for (let s = 0; s < w * h; s++) {
       if (!paper[s] || label[s] !== -1) continue;
-      let size = 0; stack.push(s); label[s] = s;
+      let size = 0, x0 = w, x1 = 0; stack.push(s); label[s] = s;
       while (stack.length) {
         const k = stack.pop(); size++;
         const x = k % w, y = (k / w) | 0;
+        if (x < x0) x0 = x; if (x > x1) x1 = x;
         for (const n of [x > 0 ? k - 1 : -1, x < w - 1 ? k + 1 : -1, y > 0 ? k - w : -1, y < h - 1 ? k + w : -1])
           if (n >= 0 && paper[n] && label[n] === -1) { label[n] = s; stack.push(n); }
       }
-      if (size > bestSize) { bestSize = size; best = s; }
+      comps.push({ id: s, size, x0, x1 });
     }
     const mask = new Uint8Array(w * h);
+    const best = comps.reduce((a, b) => (b.size > (a ? a.size : 0) ? b : a), null);
     // nessuna carta riconoscibile (es. foto molto ravvicinata): usa tutta l'immagine
-    if (bestSize < w * h * 0.05) { mask.fill(1); return { mask, w, h }; }
-    // riempi i "buchi" (il testo) chiudendo righe e colonne della componente
+    if (!best || best.size < w * h * 0.05) { mask.fill(1); return { mask, w, h }; }
+    // una piega o un'ombra possono spezzare lo scontrino in più pezzi: tieni anche i pezzi
+    // grandi che stanno nella stessa colonna del pezzo principale (le macchie sul tavolo no)
+    const keep = new Set([best.id]);
+    for (const c of comps) {
+      if (c === best || c.size < best.size * 0.08) continue;
+      const overlap = Math.min(c.x1, best.x1) - Math.max(c.x0, best.x0);
+      if (overlap > 0.6 * Math.min(c.x1 - c.x0, best.x1 - best.x0)) keep.add(c.id);
+    }
+    const inPaper = (k) => keep.has(label[k]);
+    // riempi i "buchi" (il testo) chiudendo righe e colonne della carta
     const rowFill = new Uint8Array(w * h), colFill = new Uint8Array(w * h);
     for (let y = 0; y < h; y++) {
       let a = -1, b = -1;
-      for (let x = 0; x < w; x++) if (label[y * w + x] === best) { if (a < 0) a = x; b = x; }
+      for (let x = 0; x < w; x++) if (inPaper(y * w + x)) { if (a < 0) a = x; b = x; }
       for (let x = a; a >= 0 && x <= b; x++) rowFill[y * w + x] = 1;
     }
     for (let x = 0; x < w; x++) {
       let a = -1, b = -1;
-      for (let y = 0; y < h; y++) if (label[y * w + x] === best) { if (a < 0) a = y; b = y; }
+      for (let y = 0; y < h; y++) if (inPaper(y * w + x)) { if (a < 0) a = y; b = y; }
       for (let y = a; a >= 0 && y <= b; y++) colFill[y * w + x] = 1;
     }
     for (let k = 0; k < w * h; k++) mask[k] = rowFill[k] & colFill[k];
@@ -271,7 +290,8 @@ const ReceiptReader = (() => {
   const hasWord = (line, word, maxErr) =>
     line.toUpperCase().split(/[^A-Z0-9]+/).some((w) => w.length >= word.length - 2 && lev(w, word) <= maxErr);
 
-  const AMOUNT_RE = /(\d{1,3}(?:[.\s]\d{3})+|\d{1,5})\s?[,.]\s?(\d{2})(?!\d)/g;
+  // importi: "12,00", "1.234,50"; non le percentuali IVA ("10,00%")
+  const AMOUNT_RE = /(\d{1,3}(?:[.\s]\d{3})+|\d{1,5})\s?[,.]\s?(\d{2})(?!\d|\s?[%‰])/g;
   function amountsIn(line) {
     const out = [];
     for (const m of line.matchAll(AMOUNT_RE)) out.push(parseFloat(m[1].replace(/[.\s]/g, '') + '.' + m[2]));
@@ -333,7 +353,7 @@ const ReceiptReader = (() => {
   }
 
   // Lettere che l'OCR scambia per cifre dentro i numeri
-  const toDigits = (s) => s.replace(/[Oo]/g, '0').replace(/[Il|]/g, '1').replace(/S/g, '5').replace(/B/g, '8').replace(/Z/g, '2');
+  const toDigits = (s) => s.replace(/[OoUDQ]/g, '0').replace(/[Il|]/g, '1').replace(/S/g, '5').replace(/B/g, '8').replace(/Z/g, '2');
 
   // Partita IVA italiana: 11 cifre con cifra di controllo
   function validVat(v) {
@@ -353,7 +373,7 @@ const ReceiptReader = (() => {
     const vatsIn = (t) => {
       const out = [];
       // 11 cifre, anche spezzate da spazi ("03 707300160") o con lettere scambiate
-      for (const m of t.matchAll(/(?<![0-9A-Z])[0-9OoIlSBZ|](?:\s?[0-9OoIlSBZ|]){10}(?![0-9])/g)) {
+      for (const m of t.matchAll(/(?<![0-9A-Z])[0-9OoIlSBZ|UDQ](?:\s?[0-9OoIlSBZ|UDQ]){10}(?![0-9])/g)) {
         const v = toDigits(m[0].replace(/\s/g, ''));
         if (validVat(v)) out.push({ v, idx: m.index });
       }
