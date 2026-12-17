@@ -1,6 +1,8 @@
 // Lettura dello scontrino, tutta sul telefono e gratuita (Tesseract.js).
 // Estrae P.IVA del negozio, numero del documento, data, ora e importo.
 // Passi: 1) isola la carta dal tavolo  2) binarizzazione adattiva  3) raddrizza  4) OCR  5) regole sul testo
+// Se i dati mancano o non tornano rilegge con contrasti diversi; data e importo sono confermati
+// solo quando due letture diverse coincidono (doppio controllo).
 
 const ReceiptReader = (() => {
   // ---------- 1) Maschera della carta ----------
@@ -87,9 +89,19 @@ const ReceiptReader = (() => {
     return { mask: eroded, w, h };
   }
 
+  // la maschera della carta non cambia tra un tentativo e l'altro: calcolala una volta sola
+  const maskCache = new WeakMap();
+  const paperMaskOf = (img) => {
+    if (!maskCache.has(img)) maskCache.set(img, paperMask(img));
+    return maskCache.get(img);
+  };
+  const FULL = { mask: new Uint8Array([1]), w: 1, h: 1 };   // "tutta l'immagine è carta"
+
   // ---------- 2) Binarizzazione adattiva (Bradley) solo dentro la carta ----------
-  function binarize(img, size = 2000) {
-    const { mask, w: mw, h: mh } = paperMask(img);
+  // o.T: soglia (più bassa = più contrasto, prende anche la stampa sbiadita; più alta = meno rumore)
+  // o.noMask: non ritagliare la carta; o.gray: niente bianco/nero, grigi con contrasto (o.gamma)
+  function binarize(img, size = 2000, o = {}) {
+    const { mask, w: mw, h: mh } = o.noMask ? FULL : paperMaskOf(img);
     const scale = Math.min(2.5, size / Math.max(img.width, img.height));
     const c = document.createElement('canvas');
     c.width = Math.round(img.width * scale);
@@ -104,9 +116,26 @@ const ReceiptReader = (() => {
     // fuori dalla carta = bianco (così il tavolo non genera "lettere")
     const inPaper = (x, y) => mask[Math.min(mh - 1, (y * mh / h) | 0) * mw + Math.min(mw - 1, (x * mw / w) | 0)];
     for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) if (!inPaper(x, y)) raw[y * w + x] = 255;
-    // leggera sfocatura 3x3 contro il rumore
     const gray = new Float32Array(w * h);
-    for (let y = 0; y < h; y++)
+    if (o.sharpen) {
+      // foto mossa o sfocata: maschera di contrasto (ogni punto si allontana dalla media dei vicini)
+      const r = Math.max(2, Math.round(scale * 2));
+      const I = new Float64Array((w + 1) * (h + 1));
+      for (let y = 1; y <= h; y++) {
+        let row = 0;
+        for (let x = 1; x <= w; x++) { row += raw[(y - 1) * w + (x - 1)]; I[y * (w + 1) + x] = I[(y - 1) * (w + 1) + x] + row; }
+      }
+      for (let y = 0; y < h; y++) {
+        const y1 = Math.max(0, y - r), y2 = Math.min(h - 1, y + r);
+        for (let x = 0; x < w; x++) {
+          const x1 = Math.max(0, x - r), x2 = Math.min(w - 1, x + r);
+          const mean = (I[(y2 + 1) * (w + 1) + (x2 + 1)] - I[y1 * (w + 1) + (x2 + 1)] - I[(y2 + 1) * (w + 1) + x1] + I[y1 * (w + 1) + x1])
+                     / ((x2 - x1 + 1) * (y2 - y1 + 1));
+          const v = raw[y * w + x];
+          gray[y * w + x] = Math.min(255, Math.max(0, v + 1.5 * (v - mean)));
+        }
+      }
+    } else for (let y = 0; y < h; y++)   // leggera sfocatura 3x3 contro il rumore
       for (let x = 0; x < w; x++) {
         let sum = 0, n = 0;
         for (let dy = -1; dy <= 1; dy++) {
@@ -127,7 +156,7 @@ const ReceiptReader = (() => {
       }
     }
     const s = Math.max(15, Math.round(w / 16)) >> 1;
-    const T = 0.15;
+    const T = o.T ?? 0.15;
     const out = new Uint8Array(w * h);
     for (let y = 0; y < h; y++) {
       const y1 = Math.max(0, y - s), y2 = Math.min(h - 1, y + s);
@@ -140,7 +169,19 @@ const ReceiptReader = (() => {
         out[y * w + x] = mean > 90 && g < mean * (1 - T) && mean - g > 20 ? 1 : 0;   // 1 = inchiostro
       }
     }
-    return { ink: out, w, h };
+    if (!o.gray) return { ink: out, w, h };
+    // grigi: allarga i toni della carta (2%..98%) su tutta la scala, poi curva gamma (>1 scurisce il testo)
+    const sample = [];
+    for (let k = 0; k < w * h; k += 7) if (gray[k] < 255) sample.push(gray[k]);
+    sample.sort((a, b) => a - b);
+    const lo = sample.length ? sample[Math.floor(sample.length * 0.02)] : 0;
+    const hi = sample.length ? sample[Math.floor(sample.length * 0.98)] : 255;
+    const g8 = new Uint8Array(w * h), gamma = o.gamma || 1;
+    for (let k = 0; k < w * h; k++) {
+      const t = Math.min(1, Math.max(0, (gray[k] - lo) / Math.max(1, hi - lo)));
+      g8[k] = Math.round(255 * Math.pow(t, gamma));
+    }
+    return { ink: out, w, h, gray: g8 };
   }
 
   // ---------- 3) Raddrizzamento: angolo che rende più "nette" le righe di testo ----------
@@ -175,13 +216,16 @@ const ReceiptReader = (() => {
   };
 
   // Immagine finale per l'OCR: raddrizzata e ritagliata sul testo
-  function prepare(img, size) {
-    const { ink, w, h } = binarize(img, size);
+  function prepare(img, size, o = {}) {
+    const { ink, w, h, gray } = binarize(img, size, o);
     const src = document.createElement('canvas');
     src.width = w; src.height = h;
     const sctx = src.getContext('2d');
     const id = sctx.createImageData(w, h);
-    for (let k = 0; k < w * h; k++) { const v = ink[k] ? 0 : 255; id.data[k * 4] = id.data[k * 4 + 1] = id.data[k * 4 + 2] = v; id.data[k * 4 + 3] = 255; }
+    for (let k = 0; k < w * h; k++) {
+      const v = gray ? gray[k] : (ink[k] ? 0 : 255);
+      id.data[k * 4] = id.data[k * 4 + 1] = id.data[k * 4 + 2] = v; id.data[k * 4 + 3] = 255;
+    }
     sctx.putImageData(id, 0, 0);
     return deskewAndCrop(src, skewAngle(ink, w, h));
   }
@@ -245,30 +289,105 @@ const ReceiptReader = (() => {
     return data;
   }
 
-  async function read(img, onProgress, opts = {}) {
-    const step = (v) => onProgress && onProgress(v);
-    step(0.1);
-    const prepared = prepare(img, opts.size);
-    step(0.25);
+  // Tentativi di lettura, dal più comune al più "estremo": se i dati non ci sono o non tornano,
+  // si rilegge la stessa foto con contrasto, dimensione e ritaglio diversi.
+  const TENTATIVI = [
+    { nome: 'normale', T: 0.15 },
+    { nome: 'più contrasto', T: 0.09 },                         // stampa chiara o sbiadita
+    { nome: 'più nitida', T: 0.12, sharpen: true },             // foto mossa o sfocata
+    { nome: 'meno contrasto', T: 0.22 },                        // foto scura, ombre, rumore
+    { nome: 'grigi contrastati', gray: true, gamma: 1.8 },      // caratteri sottili che il bianco/nero spezza
+    { nome: 'più grande', T: 0.15, size: 2800 },                // caratteri piccoli
+    { nome: 'senza ritaglio', T: 0.12, noMask: true },          // carta riconosciuta male (pieghe, luce)
+    { nome: 'grigi morbidi', gray: true, gamma: 0.9, size: 2400, psm: '4' },
+  ];
+  const CAMPI = ['vat', 'number', 'date', 'time', 'amount'];
+
+  // Livella la foto: la parte più chiara (la carta) diventa quasi bianca, il nero resta nero.
+  // Serve soprattutto con foto scure o sottoesposte; una foto già buona resta com'è.
+  function autoLevel(img) {
+    const c = document.createElement('canvas');
+    c.width = img.width; c.height = img.height;
+    const ctx = c.getContext('2d');
+    ctx.drawImage(img, 0, 0);
+    const d = ctx.getImageData(0, 0, c.width, c.height), p = d.data;
+    const hist = new Uint32Array(256);
+    let n = 0;
+    for (let i = 0; i < p.length; i += 16) { hist[(0.299 * p[i] + 0.587 * p[i + 1] + 0.114 * p[i + 2]) | 0]++; n++; }
+    const perc = (q) => { let acc = 0; for (let v = 0; v < 256; v++) { acc += hist[v]; if (acc >= n * q) return v; } return 255; };
+    const lo = perc(0.01), hi = perc(0.97);
+    if (hi >= 200 || hi - lo < 30) return img;
+    const k = 235 / (hi - lo);
+    for (let i = 0; i < p.length; i += 4)
+      for (let j = 0; j < 3; j++) p[i + j] = Math.min(255, Math.max(0, (p[i + j] - lo) * k));
+    ctx.putImageData(d, 0, 0);
+    return c;
+  }
+
+  // Legge lo scontrino. Ogni tentativo "vota" i valori che trova; un dato è confermato
+  // (doppio controllo) quando due letture diverse danno lo stesso valore e nessun altro lo pareggia.
+  // Ci si ferma appena data e importo sono confermati, altrimenti si provano tutti i tentativi.
+  async function read(img, onProgress) {
+    const step = (v, info) => onProgress && onProgress(v, info);
+    const votes = Object.fromEntries(CAMPI.map((k) => [k, new Map()]));
+    // per ogni valore: quante letture lo danno e quanto erano "buone" quelle letture
+    // (una lettura che trova tutti i dati è più affidabile di una che ne trova uno solo)
+    const vote = (k, v, quality) => {
+      if (v == null || v === '') return;
+      const e = votes[k].get(v) || { n: 0, q: 0 };
+      votes[k].set(v, { n: e.n + 1, q: e.q + quality });
+    };
+    const ranking = (k) => [...votes[k].entries()].sort((a, b) => b[1].n - a[1].n || b[1].q - a[1].q);
+    const best = (k) => (ranking(k)[0] || [null])[0];
+    const confirmed = (k) => { const r = ranking(k); return r.length > 0 && r[0][1].n >= 2 && (r.length < 2 || r[0][1].n > r[1][1].n); };
     const worker = await getWorker();
-    step(0.35);
-    const main = await ocr(worker, prepared.dataUrl, opts.psm || '6');
-    step(0.6);
-    // seconda lettura dell'intestazione: la P.IVA del negozio è lì
-    let headText = '';
-    try { headText = (await ocr(worker, header(prepared.canvas))).text; }
-    catch (e) { console.warn('Lettura intestazione non riuscita', e); }
-    const result = parseReceipt(main.text, headText);
-    step(0.8);
-    // se manca qualcosa del fondo (data, ora, numero) rileggi la parte bassa a parte
-    if (!result.date || !result.time || !result.number) {
-      try {
-        const foot = parseReceipt((await ocr(worker, footer(prepared.canvas))).text);
-        for (const k of ['date', 'time', 'number']) if (!result[k] && foot[k]) result[k] = foot[k];
-      } catch (e) { console.warn('Lettura del fondo non riuscita', e); }
+    const base = autoLevel(img);
+    let fatti = 0;
+    const letture = [];
+    const dataEImporto = () => fatti >= 2 && confirmed('date') && confirmed('amount');
+    for (const [i, t] of TENTATIVI.entries()) {
+      // fatto tutto: fine. Data e importo confermati ma P.IVA no: si rilegge solo l'intestazione (veloce)
+      if (dataEImporto() && confirmed('vat')) break;
+      const soloIntestazione = dataEImporto();
+      step(i / TENTATIVI.length, { tentativo: i + 1, nome: soloIntestazione ? `P.IVA, ${t.nome}` : t.nome });
+      let prepared;
+      try { prepared = prepare(base, t.size, t); } catch (e) { console.warn('Preparazione non riuscita', t.nome, e); continue; }
+      if (soloIntestazione) {
+        try {
+          const v = findVat('', (await ocr(worker, header(prepared.canvas))).text);
+          vote('vat', v, 1);
+          letture.push({ nome: `${t.nome} (solo intestazione)`, vat: v });
+        } catch (e) { console.warn('Lettura intestazione non riuscita', e); }
+        continue;
+      }
+      const r = parseReceipt((await ocr(worker, prepared.dataUrl, t.psm || '6')).text);
+      // l'intestazione letta a parte (P.IVA del negozio), finché la P.IVA non è confermata
+      if (!confirmed('vat') && (i === 0 || !r.vat)) {
+        try {
+          const headText = (await ocr(worker, header(prepared.canvas))).text;
+          r.vat = findVat('', headText) || r.vat;
+        } catch (e) { console.warn('Lettura intestazione non riuscita', e); }
+      }
+      // il fondo letto a parte (data, ora, numero), se mancano o la data non è ancora confermata
+      if (!r.date || !r.time || !r.number || (i > 0 && !confirmed('date'))) {
+        try {
+          const foot = parseReceipt((await ocr(worker, footer(prepared.canvas))).text);
+          for (const k of ['date', 'time', 'number']) if (!r[k] && foot[k]) r[k] = foot[k];
+        } catch (e) { console.warn('Lettura del fondo non riuscita', e); }
+      }
+      const quality = CAMPI.filter((k) => r[k] != null && r[k] !== '').length;
+      for (const k of CAMPI) vote(k, r[k], quality);
+      letture.push({ nome: t.nome, ...r });
+      fatti++;
     }
     step(1);
-    return result;
+    const out = Object.fromEntries(CAMPI.map((k) => [k, best(k) ?? (k === 'amount' || k === 'date' ? null : '')]));
+    // P.IVA solo se due letture coincidono: meglio vuota (si vede) che sbagliata (non si nota)
+    if (!confirmed('vat')) out.vat = '';
+    out.confirmed = Object.fromEntries(CAMPI.map((k) => [k, confirmed(k)]));
+    out.tentativi = fatti;
+    out.letture = letture;   // dettaglio di ogni tentativo (per le prove)
+    return out;
   }
 
   // ---------- 5) Regole sul testo ----------
@@ -291,7 +410,8 @@ const ReceiptReader = (() => {
     line.toUpperCase().split(/[^A-Z0-9]+/).some((w) => w.length >= word.length - 2 && lev(w, word) <= maxErr);
 
   // importi: "12,00", "1.234,50"; non le percentuali IVA ("10,00%")
-  const AMOUNT_RE = /(\d{1,3}(?:[.\s]\d{3})+|\d{1,5})\s?[,.]\s?(\d{2})(?!\d|\s?[%‰])/g;
+  // né pezzi di date ("16.12.2026", "16-12") né codici: prima e dopo non ci devono essere altre cifre o separatori di data
+  const AMOUNT_RE = /(?<![\d.,\-\/])(\d{1,3}(?:[.\s]\d{3})+|\d{1,5})\s?[,.]\s?(\d{2})(?!\d|\s?[%‰]|\s?[.\-\/]\s?\d)/g;
   function amountsIn(line) {
     const out = [];
     for (const m of line.matchAll(AMOUNT_RE)) out.push(parseFloat(m[1].replace(/[.\s]/g, '') + '.' + m[2]));

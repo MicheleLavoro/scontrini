@@ -89,6 +89,7 @@
     let reading = null;       // lettura in corso (Promise con l'elenco dei dati mancanti)
     let category = '';
     let saving = false;
+    let unconfirmed = [];     // dati letti ma senza doppio controllo riuscito
 
     const todayIso = () => {
       const d = new Date();
@@ -140,12 +141,19 @@
     // Legge lo scontrino e riempie i campi (nascosti); restituisce i dati indispensabili che mancano
     async function readReceipt(img) {
       const id = photoId;
+      unconfirmed = [];
       $('status').textContent = 'Sto leggendo lo scontrino…';
       $('progressWrap').classList.remove('hidden');
       $('progress').style.width = '0%';
       let r = {};
       try {
-        r = await ReceiptReader.read(img, (p) => { if (id === photoId) $('progress').style.width = Math.round(p * 100) + '%'; });
+        r = await ReceiptReader.read(img, (p, info) => {
+          if (id !== photoId) return;
+          $('progress').style.width = Math.round(p * 100) + '%';
+          if (info && info.tentativo > 1 && !$('status').textContent.startsWith('Salv'))
+            $('status').textContent = `Ricontrollo i dati (lettura ${info.tentativo}: ${info.nome})…`;
+        });
+        unconfirmed = r.confirmed ? ['date', 'amount'].filter((k) => r[k] != null && !r.confirmed[k]) : [];
       } catch (err) {
         console.error(err);
       }
@@ -232,7 +240,10 @@
       }
       if (id === photoId) $('editor').classList.add('hidden');
       const [y, m, d] = date.split('-');
-      toast(`Salvato: ${euro(amount)} del ${d}/${m}/${y} · ${category}`);
+      const nomi = { date: "la data", amount: "l'importo" };
+      toast(`Salvato: ${euro(amount)} del ${d}/${m}/${y} · ${category}` +
+        (unconfirmed.length ? ` — controlla ${unconfirmed.map((k) => nomi[k]).join(" e ")} nel calendario` : ""),
+        unconfirmed.length ? 6000 : 2500);
       return true;
     }
     $('save').onclick = save;
@@ -254,12 +265,12 @@
     }
     $('vat').oninput = checkVat;
 
-    function toast(msg) {
+    function toast(msg, ms = 2500) {
       const t = $('toast');
       t.textContent = msg;
       t.classList.add('show');
       clearTimeout(t._h);
-      t._h = setTimeout(() => t.classList.remove('show'), 2500);
+      t._h = setTimeout(() => t.classList.remove('show'), ms);
     }
   </script>
 </body>
