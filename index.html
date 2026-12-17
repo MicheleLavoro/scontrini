@@ -19,55 +19,64 @@
 <body>
   <header>
     <h1>Nuovo scontrino</h1>
-    <p>Fotografa lo scontrino e scegli la categoria: il resto viene letto e salvato in automatico.</p>
+    <p>Fotografa lo scontrino e scegli la categoria: il resto viene letto e salvato in automatico, mentre fotografi il prossimo.</p>
   </header>
 
   <main>
-    <div class="card">
+    <div class="card" id="shootCard">
       <input id="file" type="file" accept="image/*" capture="environment" class="hidden">
       <button class="btn" id="shoot">📷 Fotografa scontrino</button>
       <button class="btn secondary" id="pick" style="margin-top:8px">🖼️ Scegli dalla galleria</button>
       <div class="tip">Consiglio: scontrino disteso su un fondo scuro, foto dall'alto, ben illuminato e che riempia l'inquadratura.</div>
     </div>
 
+    <!-- La foto appena scattata: si sceglie solo la categoria, poi passa nella coda -->
     <div class="card hidden" id="editor">
       <img id="preview" class="preview" alt="Anteprima scontrino">
-
       <label id="categoryLabel">Che categoria è?</label>
       <div class="cat-list" id="category" role="radiogroup" aria-labelledby="categoryLabel"></div>
+      <button class="btn secondary" id="discard" style="margin-top:10px">Annulla questa foto</button>
+    </div>
 
-      <div class="status" id="status"></div>
-      <div class="progress" id="progressWrap"><div id="progress"></div></div>
+    <!-- Scontrini in lettura / salvataggio, uno alla volta, mentre si fotografano gli altri -->
+    <div class="card hidden" id="queueCard">
+      <h2 class="queue-title">Scontrini in lavorazione</h2>
+      <div class="queue-note" id="queueNote"></div>
+      <div id="queue"></div>
+    </div>
 
-      <!-- Dati letti: compaiono solo se manca qualcosa di indispensabile (data o importo) -->
-      <div id="details" class="hidden">
-        <label for="user">Caricato da</label>
-        <select id="user"></select>
+    <!-- Completamento a mano: solo se la lettura non ha trovato data o importo -->
+    <div class="card hidden" id="fixCard">
+      <img id="fixPreview" class="preview" alt="Scontrino da completare">
+      <div class="status" id="fixStatus"></div>
 
-        <label for="vat">P.IVA del negozio</label>
-        <input id="vat" type="text" inputmode="numeric" maxlength="11" placeholder="11 cifre">
-        <div class="field-warn hidden" id="vatWarn">Controlla la P.IVA: le cifre non tornano.</div>
+      <label for="user">Caricato da</label>
+      <select id="user"></select>
 
-        <label for="number">Numero scontrino</label>
-        <input id="number" type="text" maxlength="30" placeholder="es. 0230-0012">
+      <label for="vat">P.IVA del negozio</label>
+      <input id="vat" type="text" inputmode="numeric" maxlength="11" placeholder="11 cifre">
+      <div class="field-warn hidden" id="vatWarn">Controlla la P.IVA: le cifre non tornano.</div>
 
-        <div class="row2">
-          <div>
-            <label for="date">Data</label>
-            <input id="date" type="date">
-          </div>
-          <div>
-            <label for="time">Ora</label>
-            <input id="time" type="time">
-          </div>
+      <label for="number">Numero scontrino</label>
+      <input id="number" type="text" maxlength="30" placeholder="es. 0230-0012">
+
+      <div class="row2">
+        <div>
+          <label for="date">Data</label>
+          <input id="date" type="date">
         </div>
-
-        <label for="amount">Importo pagato (€)</label>
-        <input id="amount" type="number" step="0.01" min="0" inputmode="decimal" placeholder="0,00">
-
-        <div style="margin-top:16px">
-          <button class="btn" id="save">Salva scontrino</button>
+        <div>
+          <label for="time">Ora</label>
+          <input id="time" type="time">
         </div>
+      </div>
+
+      <label for="amount">Importo pagato (€)</label>
+      <input id="amount" type="number" step="0.01" min="0" inputmode="decimal" placeholder="0,00">
+
+      <div style="margin-top:16px">
+        <button class="btn" id="save">Salva scontrino</button>
+        <button class="btn secondary" id="fixClose" style="margin-top:8px">Più tardi</button>
       </div>
     </div>
 
@@ -77,24 +86,28 @@
 
   <nav class="tabs">
     <a href="index.html" class="active"><span>📷</span>Scatta</a>
-    <a href="calendario.html"><span>📅</span>Calendario</a>
+    <a href="calendario.html" id="toCalendar"><span>📅</span>Calendario</a>
   </nav>
 
   <script src="db.js"></script>
   <script src="reader.js"></script>
   <script>
     const $ = (id) => document.getElementById(id);
-    let currentImage = null;
-    let photoId = 0;          // cambia a ogni nuova foto: un salvataggio in sospeso della foto precedente si ferma
-    let reading = null;       // lettura in corso (Promise con l'elenco dei dati mancanti)
-    let category = '';
-    let saving = false;
-    let unconfirmed = [];     // dati letti ma senza doppio controllo riuscito
+    const NOMI = { date: 'la data', amount: "l'importo" };
+
+    // Ogni foto è una "pratica": letta e salvata in sottofondo, una alla volta
+    const items = [];         // le più recenti in cima
+    let seq = 0;
+    let pending = null;       // foto appena scattata, in attesa della categoria
+    let fixing = null;        // pratica aperta per il completamento a mano
+    let chain = Promise.resolve();   // le letture si fanno una dopo l'altra (un solo lettore)
 
     const todayIso = () => {
       const d = new Date();
       return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
     };
+    const itDate = (iso) => { const [y, m, d] = iso.split('-'); return `${d}/${m}/${y}`; };
+    const busy = (it) => ['coda', 'lettura', 'salvataggio'].includes(it.status);
 
     // ---- Foto ----
     $('shoot').onclick = () => { $('file').setAttribute('capture', 'environment'); $('file').click(); };
@@ -105,19 +118,18 @@
       if (!f) return;
       e.target.value = '';
       const img = await loadImage(f);
-      photoId++;
-      currentImage = toJpeg(img, 1000, 0.7);           // copia leggera da conservare
-      $('preview').src = currentImage;
-      $('editor').classList.remove('hidden');
-      $('details').classList.add('hidden');
-      for (const id of ['vat', 'number', 'time', 'amount']) $(id).value = '';
-      fillUsers();
+      const it = {
+        id: ++seq, img, status: 'coda', category: '', result: null, info: null, unconfirmed: [],
+        jpeg: toJpeg(img, 1000, 0.7),        // copia leggera da salvare
+        thumb: toJpeg(img, 160, 0.6),        // miniatura per l'elenco
+      };
+      it.reading = readItem(it);             // la lettura parte subito, anche prima della categoria
+      pending = it;
       setCategory('');
-      lockCategories(false);
-      checkVat();
-      $('date').value = '';
+      $('preview').src = it.jpeg;
+      $('shootCard').classList.add('hidden');
+      $('editor').classList.remove('hidden');
       $('editor').scrollIntoView({ behavior: 'smooth' });
-      reading = readReceipt(img);
     };
 
     function loadImage(file) {
@@ -138,47 +150,29 @@
       return c.toDataURL('image/jpeg', quality);
     }
 
-    // Legge lo scontrino e riempie i campi (nascosti); restituisce i dati indispensabili che mancano
-    async function readReceipt(img) {
-      const id = photoId;
-      unconfirmed = [];
-      $('status').textContent = 'Sto leggendo lo scontrino…';
-      $('progressWrap').classList.remove('hidden');
-      $('progress').style.width = '0%';
-      let r = {};
-      try {
-        r = await ReceiptReader.read(img, (p, info) => {
-          if (id !== photoId) return;
-          $('progress').style.width = Math.round(p * 100) + '%';
-          if (info && info.tentativo > 1 && !$('status').textContent.startsWith('Salv'))
-            $('status').textContent = `Ricontrollo i dati (lettura ${info.tentativo}: ${info.nome})…`;
-        });
-        unconfirmed = r.confirmed ? ['date', 'amount'].filter((k) => r[k] != null && !r.confirmed[k]) : [];
-      } catch (err) {
-        console.error(err);
-      }
-      if (id !== photoId) return [];
-      if (r.vat) $('vat').value = r.vat;
-      if (r.number) $('number').value = r.number;
-      if (r.date) $('date').value = r.date;
-      if (r.time) $('time').value = r.time;
-      if (r.amount != null) $('amount').value = r.amount.toFixed(2);
-      checkVat();
-      $('progressWrap').classList.add('hidden');
-      if (!category) $('status').textContent = '';
-      const missing = [];
-      if (!r.date) missing.push('la data');
-      if (r.amount == null) missing.push("l'importo");
-      return missing;
+    // Lettura in coda: aspetta che finisca quella prima
+    function readItem(it) {
+      const run = chain.then(async () => {
+        if (it.cancelled) return null;
+        it.status = 'lettura'; render();
+        let r = {};
+        try {
+          r = await ReceiptReader.read(it.img, (p, info) => { it.progress = p; it.info = info; render(); });
+        } catch (err) { console.error(err); }
+        it.img = null;                                  // libera la memoria della foto grande
+        it.result = r;
+        it.unconfirmed = r.confirmed ? ['date', 'amount'].filter((k) => r[k] != null && !r.confirmed[k]) : [];
+        if (!it.category && !it.cancelled) it.status = 'categoria';   // letta, manca ancora la categoria
+        render();
+        return r;
+      });
+      chain = run.catch(() => {});
+      return run;
     }
 
-    // ---- Categoria: un tocco e lo scontrino si salva da solo ----
+    // ---- Categoria: un tocco, la foto va in coda e si può subito fotografare la prossima ----
     function setCategory(name) {
-      category = name;
       for (const b of $('category').children) b.setAttribute('aria-checked', String(b.dataset.cat === name));
-    }
-    function lockCategories(on) {
-      for (const b of $('category').children) b.disabled = on;
     }
     for (const name of CATEGORIE) {
       const b = document.createElement('button');
@@ -187,66 +181,162 @@
       b.setAttribute('role', 'radio');
       b.dataset.cat = name;
       b.textContent = name;
-      b.onclick = () => { setCategory(name); autoSave(); };
+      b.onclick = () => chooseCategory(name);
       $('category').appendChild(b);
     }
 
-    async function autoSave() {
-      // con i campi già aperti (dati mancanti) si salva col pulsante, dopo averli completati
-      if (saving || !$('details').classList.contains('hidden')) return;
-      const id = photoId;
-      lockCategories(true);
-      $('status').textContent = 'Finisco di leggere lo scontrino e salvo…';
-      const missing = await reading;
-      if (id !== photoId) return;
-      if (missing.length) {
-        if (!$('date').value) $('date').value = todayIso();
-        $('details').classList.remove('hidden');
-        $('status').textContent = `Non sono riuscito a leggere ${missing.join(' e ')}: completa e salva.`;
-        lockCategories(false);
-        ($('amount').value ? $('date') : $('amount')).focus();
-        return;
+    async function chooseCategory(name) {
+      const it = pending;
+      if (!it) return;
+      setCategory(name);
+      if (!currentUser()) await ensureUser();
+      it.category = name;
+      it.user = currentUser();
+      pending = null;
+      $('editor').classList.add('hidden');
+      $('shootCard').classList.remove('hidden');
+      items.unshift(it);
+      // elenco corto: oltre 15 si tolgono i più vecchi già salvati (mai quelli in lavorazione)
+      while (items.length > 15) {
+        const i = items.map((x) => x.status).lastIndexOf('salvato');
+        if (i < 0) break;
+        items.splice(i, 1);
       }
-      if (!(await save())) lockCategories(false);
+      if (it.status === 'categoria') it.status = 'coda';
+      render();
+      toast(`${name}: in lavorazione. Puoi fotografare il prossimo.`);
+      process(it);
     }
 
-    // ---- Salvataggio (automatico dopo la categoria, oppure col pulsante se mancavano dati) ----
-    async function save() {
+    $('discard').onclick = () => {
+      if (!pending) return;
+      pending.cancelled = true;
+      pending = null;
+      $('editor').classList.add('hidden');
+      $('shootCard').classList.remove('hidden');
+    };
+
+    // Dopo la lettura: salva da solo, oppure chiede di completare se mancano data o importo
+    async function process(it) {
+      const r = (await it.reading.catch(() => null)) || {};
+      it.missing = [];
+      if (!r.date) it.missing.push('date');
+      if (r.amount == null) it.missing.push('amount');
+      if (it.missing.length) { it.status = 'completa'; render(); return; }
+      await saveItem(it, {
+        date: r.date, time: r.time || '', amount: r.amount, vat: r.vat || '', number: r.number || '', user: it.user,
+      });
+    }
+
+    async function saveItem(it, data) {
+      it.status = 'salvataggio'; render();
+      try {
+        await ReceiptDB.add({ ...data, category: it.category, image: it.jpeg });
+      } catch (err) {
+        it.status = 'errore'; it.error = err.message || 'Salvataggio non riuscito'; it.data = data; render();
+        return false;
+      }
+      it.status = 'salvato'; it.saved = data; it.jpeg = null;
+      render();
+      return true;
+    }
+
+    // ---- Elenco "Scontrini in lavorazione" ----
+    function render() {
+      $('queueCard').classList.toggle('hidden', items.length === 0);
+      const working = items.filter(busy).length;
+      const toFix = items.filter((x) => x.status === 'completa' || x.status === 'errore').length;
+      $('queueNote').textContent = working
+        ? `${working === 1 ? '1 scontrino' : working + ' scontrini'} in lettura: puoi fotografare il prossimo. Tieni aperta l'app finché non finiscono.`
+        : toFix ? 'Alcuni scontrini vanno completati.' : 'Tutti salvati.';
+      const box = $('queue');
+      box.innerHTML = '';
+      for (const it of items) {
+        const row = document.createElement('div');
+        row.className = 'queue-item' + (it.status === 'salvato' ? ' done' : '');
+        if (it.thumb) { const im = document.createElement('img'); im.src = it.thumb; im.alt = ''; row.appendChild(im); }
+        const info = document.createElement('div');
+        info.className = 'info';
+        const title = document.createElement('b');
+        title.textContent = it.category;
+        const sub = document.createElement('small');
+        sub.textContent = statusText(it);
+        info.append(title, sub);
+        if (it.status === 'lettura') {
+          const bar = document.createElement('div');
+          bar.className = 'progress mini';
+          bar.innerHTML = `<div style="width:${Math.round((it.progress || 0) * 100)}%"></div>`;
+          info.appendChild(bar);
+        }
+        row.appendChild(info);
+        if (it.status === 'completa' || it.status === 'errore') {
+          const b = document.createElement('button');
+          b.className = 'btn';
+          b.textContent = it.status === 'completa' ? 'Completa' : 'Riprova';
+          b.onclick = () => (it.status === 'completa' ? openFix(it) : saveItem(it, it.data));
+          row.appendChild(b);
+        }
+        box.appendChild(row);
+      }
+    }
+
+    function statusText(it) {
+      switch (it.status) {
+        case 'coda': return 'In attesa di lettura…';
+        case 'categoria': return 'Letto';
+        case 'lettura': return it.info && it.info.tentativo > 1 ? `Ricontrollo i dati (lettura ${it.info.tentativo})…` : 'Lettura in corso…';
+        case 'salvataggio': return 'Salvataggio…';
+        case 'salvato': {
+          const s = it.saved;
+          const warn = it.unconfirmed.length ? ` — controlla ${it.unconfirmed.map((k) => NOMI[k]).join(' e ')} nel calendario` : '';
+          return `✓ Salvato: ${euro(s.amount)} del ${itDate(s.date)}${warn}`;
+        }
+        case 'completa': return `Non sono riuscito a leggere ${it.missing.map((k) => NOMI[k]).join(' e ')}`;
+        case 'errore': return `Non salvato: ${it.error}`;
+        default: return '';
+      }
+    }
+
+    // ---- Completamento a mano ----
+    function openFix(it) {
+      fixing = it;
+      const r = it.result || {};
+      fillUsers();
+      $('user').value = it.user || currentUser();
+      $('vat').value = r.vat || '';
+      $('number').value = r.number || '';
+      $('date').value = r.date || todayIso();
+      $('time').value = r.time || '';
+      $('amount').value = r.amount != null ? r.amount.toFixed(2) : '';
+      checkVat();
+      $('fixPreview').src = it.jpeg;
+      $('fixStatus').textContent = `${it.category} — non sono riuscito a leggere ${it.missing.map((k) => NOMI[k]).join(' e ')}: completa e salva.`;
+      $('fixCard').classList.remove('hidden');
+      $('fixCard').scrollIntoView({ behavior: 'smooth' });
+      ($('amount').value ? $('date') : $('amount')).focus();
+    }
+    $('fixClose').onclick = () => { fixing = null; $('fixCard').classList.add('hidden'); };
+
+    $('save').onclick = async () => {
+      const it = fixing;
+      if (!it) return;
       const amount = parseFloat(String($('amount').value).replace(',', '.'));
       const date = $('date').value;
       const vat = $('vat').value.replace(/\D/g, '');
-      if (!category) { toast('Scegli la categoria'); return false; }
-      if (!date) { toast('Inserisci la data'); return false; }
-      if (!(amount > 0)) { toast("Inserisci l'importo"); return false; }
-      if (vat && vat.length !== 11) { toast('La P.IVA deve avere 11 cifre'); return false; }
-      if (vat && !ReceiptReader.validVat(vat) && !confirm('La P.IVA non sembra corretta. Salvare comunque?')) return false;
-      if (!$('user').value) { await ensureUser(); fillUsers(); }
-      const id = photoId;
-      saving = true;
+      if (!date) return toast('Inserisci la data');
+      if (!(amount > 0)) return toast("Inserisci l'importo");
+      if (vat && vat.length !== 11) return toast('La P.IVA deve avere 11 cifre');
+      if (vat && !ReceiptReader.validVat(vat) && !confirm('La P.IVA non sembra corretta. Salvare comunque?')) return;
+      if (!$('user').value) return toast('Scegli chi carica lo scontrino');
       $('save').disabled = true;
-      $('status').textContent = 'Salvataggio…';
-      try {
-        await ReceiptDB.add({
-          date, time: $('time').value, amount, vat, number: $('number').value.trim(), user: $('user').value,
-          category, image: currentImage,
-        });
-      } catch (err) {
-        $('status').textContent = 'Salvataggio non riuscito: riprova.';
-        toast(err.message || 'Salvataggio non riuscito');
-        return false;
-      } finally {
-        saving = false;
-        $('save').disabled = false;
-      }
-      if (id === photoId) $('editor').classList.add('hidden');
-      const [y, m, d] = date.split('-');
-      const nomi = { date: "la data", amount: "l'importo" };
-      toast(`Salvato: ${euro(amount)} del ${d}/${m}/${y} · ${category}` +
-        (unconfirmed.length ? ` — controlla ${unconfirmed.map((k) => nomi[k]).join(" e ")} nel calendario` : ""),
-        unconfirmed.length ? 6000 : 2500);
-      return true;
-    }
-    $('save').onclick = save;
+      it.unconfirmed = [];                    // dati controllati da chi li ha scritti
+      const ok = await saveItem(it, {
+        date, time: $('time').value, amount, vat, number: $('number').value.trim(), user: $('user').value,
+      });
+      $('save').disabled = false;
+      if (ok) { fixing = null; $('fixCard').classList.add('hidden'); toast(`Salvato: ${euro(amount)} del ${itDate(date)}`); }
+      else toast(it.error);
+    };
 
     // Elenco "Caricato da": preselezionato l'utente di questo telefono
     function fillUsers() {
@@ -264,6 +354,13 @@
       $('vatWarn').classList.toggle('hidden', !v || (v.length === 11 && ReceiptReader.validVat(v)));
     }
     $('vat').oninput = checkVat;
+
+    // ---- Non perdere il lavoro: avviso se si esce con scontrini ancora da salvare ----
+    const unsaved = () => !!pending || items.some((x) => busy(x) || x.status === 'completa' || x.status === 'errore');
+    window.addEventListener('beforeunload', (e) => { if (unsaved()) { e.preventDefault(); e.returnValue = ''; } });
+    $('toCalendar').onclick = (e) => {
+      if (unsaved() && !confirm('Ci sono scontrini non ancora salvati: se esci ora vanno persi. Uscire lo stesso?')) e.preventDefault();
+    };
 
     function toast(msg, ms = 2500) {
       const t = $('toast');

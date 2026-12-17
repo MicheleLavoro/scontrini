@@ -162,3 +162,16 @@ nav.tabs a.active { color: var(--accent); font-weight: 600; }
 .update-bar small { color: var(--muted, inherit); }
 .update-actions { display: flex; gap: 8px; }
 .update-actions .btn { width: auto; padding: 10px 16px; }
+
+/* Coda "Scontrini in lavorazione" */
+.queue-title { font-size: 1.05rem; margin: 0 0 4px; }
+.queue-note { color: var(--muted); font-size: .85rem; margin-bottom: 6px; }
+.queue-item { display: flex; align-items: center; gap: 12px; padding: 10px 0; border-top: 1px solid var(--border); }
+.queue-item:first-child { border-top: 0; }
+.queue-item img { width: 44px; height: 44px; object-fit: cover; border-radius: 8px; flex: none; }
+.queue-item .info { flex: 1; min-width: 0; }
+.queue-item .info small { display: block; color: var(--muted); }
+.queue-item.done .info small { color: var(--accent); }
+.queue-item .btn { width: auto; padding: 8px 14px; flex: none; }
+.progress.mini { height: 4px; margin-top: 6px; }
+.progress.mini > div { transition: width .3s; }
