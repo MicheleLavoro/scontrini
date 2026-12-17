@@ -327,9 +327,30 @@ const ReceiptReader = (() => {
   // Legge lo scontrino. Ogni tentativo "vota" i valori che trova; un dato è confermato
   // (doppio controllo) quando due letture diverse danno lo stesso valore e nessun altro lo pareggia.
   // Ci si ferma appena data e importo sono confermati, altrimenti si provano tutti i tentativi.
+  // Foto girata (scontrino di lato o capovolto)
+  function rotate(src, deg) {
+    const c = document.createElement('canvas');
+    const swap = deg % 180 !== 0;
+    c.width = swap ? src.height : src.width;
+    c.height = swap ? src.width : src.height;
+    const ctx = c.getContext('2d');
+    ctx.translate(c.width / 2, c.height / 2);
+    ctx.rotate(deg * Math.PI / 180);
+    ctx.drawImage(src, -src.width / 2, -src.height / 2);
+    return c;
+  }
+  // parole che ci sono su ogni scontrino: se l'OCR le trova, la foto è dritta
+  const KEYWORDS = /TOTALE|COMPLESSIVO|DOCUMENTO|COMMERCIALE|DESCRIZIONE|PREZZO|PAGAMENTO|IMPORTO/gi;
+
+  // Controllo incrociato dell'importo con "di cui IVA": con un'aliquota sola l'IVA è esattamente
+  // totale × aliquota / (100 + aliquota). Se torna, il totale è giusto anche se letto una volta sola.
+  const ALIQUOTE = [4, 5, 10, 22];
+  const fitsIva = (total, iva) => iva > 0 && iva < total
+    && ALIQUOTE.some((a) => Math.abs((total * a) / (100 + a) - iva) <= 0.011);
+
   async function read(img, onProgress) {
     const step = (v, info) => onProgress && onProgress(v, info);
-    const votes = Object.fromEntries(CAMPI.map((k) => [k, new Map()]));
+    const votes = Object.fromEntries([...CAMPI, 'iva'].map((k) => [k, new Map()]));
     // per ogni valore: quante letture lo danno e quanto erano "buone" quelle letture
     // (una lettura che trova tutti i dati è più affidabile di una che ne trova uno solo)
     const vote = (k, v, quality) => {
@@ -340,51 +361,91 @@ const ReceiptReader = (() => {
     const ranking = (k) => [...votes[k].entries()].sort((a, b) => b[1].n - a[1].n || b[1].q - a[1].q);
     const best = (k) => (ranking(k)[0] || [null])[0];
     const confirmed = (k) => { const r = ranking(k); return r.length > 0 && r[0][1].n >= 2 && (r.length < 2 || r[0][1].n > r[1][1].n); };
+    // importi che tornano con una delle IVA lette, dal più votato
+    const verifiedAmounts = () => ranking('amount').map(([v]) => v)
+      .filter((tot) => [...votes.iva.keys()].some((iva) => fitsIva(tot, iva)));
+    const amountOk = () => confirmed('amount') || verifiedAmounts().length > 0;
     const worker = await getWorker();
-    const base = autoLevel(img);
+    let base = autoLevel(img);
     let fatti = 0;
     const letture = [];
-    const dataEImporto = () => fatti >= 2 && confirmed('date') && confirmed('amount');
+
+    // Una lettura completa con un tentativo: testo intero, poi intestazione e fondo a parte se serve
+    async function fullRead(src, t, i) {
+      const prepared = prepare(src, t.size, t);
+      const text = (await ocr(worker, prepared.dataUrl, t.psm || '6')).text;
+      const r = parseReceipt(text);
+      // l'intestazione letta a parte (P.IVA del negozio), finché la P.IVA non è confermata
+      if (!confirmed('vat') && (i === 0 || !r.vat)) {
+        try { r.vat = findVat('', (await ocr(worker, header(prepared.canvas))).text) || r.vat; }
+        catch (e) { console.warn('Lettura intestazione non riuscita', e); }
+      }
+      // il fondo letto a parte (data, ora, numero), se mancano o la data non è ancora confermata
+      if (!r.date || !r.time || !r.number || (i > 0 && !confirmed('date'))) {
+        try {
+          const foot = parseReceipt((await ocr(worker, footer(prepared.canvas))).text);
+          for (const k of ['date', 'time', 'number', 'iva']) if (!r[k] && foot[k]) r[k] = foot[k];
+        } catch (e) { console.warn('Lettura del fondo non riuscita', e); }
+      }
+      r.score = CAMPI.filter((k) => r[k] != null && r[k] !== '').length * 2 + (text.match(KEYWORDS) || []).length;
+      return r;
+    }
+    const record = (r, nome) => {
+      const quality = CAMPI.filter((k) => r[k] != null && r[k] !== '').length;
+      for (const k of CAMPI) vote(k, r[k], quality);
+      vote('iva', r.iva, quality);
+      letture.push({ nome, ...r });
+      fatti++;
+    };
+
+    // 1) Prima lettura. Se non trova quasi nulla, la foto potrebbe essere girata: prova le altre direzioni
+    step(0, { tentativo: 1, nome: TENTATIVI[0].nome });
+    let first = null, giro = 0;
+    try { first = await fullRead(base, TENTATIVI[0], 0); } catch (e) { console.warn('Prima lettura non riuscita', e); }
+    if (!first || first.score < 5) {
+      const dritta = base;
+      for (const deg of [90, 270, 180]) {
+        step(0.05, { tentativo: 1, nome: `foto girata di ${deg}°` });
+        const rot = rotate(dritta, deg);
+        let r;
+        try { r = await fullRead(rot, TENTATIVI[0], 0); } catch { continue; }
+        if (!first || r.score > first.score) { first = r; base = rot; giro = deg; }
+        if (r.score >= 10) break;
+      }
+    }
+    if (first) record(first, giro ? `${TENTATIVI[0].nome} (foto girata di ${giro}°)` : TENTATIVI[0].nome);
+
+    // 2) Altri tentativi finché data e importo non sono confermati (e poi la P.IVA, solo intestazione)
+    const dataEImporto = () => fatti >= 2 && confirmed('date') && amountOk();
     for (const [i, t] of TENTATIVI.entries()) {
+      if (i === 0) continue;
       // fatto tutto: fine. Data e importo confermati ma P.IVA no: si rilegge solo l'intestazione (veloce)
       if (dataEImporto() && confirmed('vat')) break;
       const soloIntestazione = dataEImporto();
       step(i / TENTATIVI.length, { tentativo: i + 1, nome: soloIntestazione ? `P.IVA, ${t.nome}` : t.nome });
-      let prepared;
-      try { prepared = prepare(base, t.size, t); } catch (e) { console.warn('Preparazione non riuscita', t.nome, e); continue; }
       if (soloIntestazione) {
         try {
+          const prepared = prepare(base, t.size, t);
           const v = findVat('', (await ocr(worker, header(prepared.canvas))).text);
           vote('vat', v, 1);
           letture.push({ nome: `${t.nome} (solo intestazione)`, vat: v });
         } catch (e) { console.warn('Lettura intestazione non riuscita', e); }
         continue;
       }
-      const r = parseReceipt((await ocr(worker, prepared.dataUrl, t.psm || '6')).text);
-      // l'intestazione letta a parte (P.IVA del negozio), finché la P.IVA non è confermata
-      if (!confirmed('vat') && (i === 0 || !r.vat)) {
-        try {
-          const headText = (await ocr(worker, header(prepared.canvas))).text;
-          r.vat = findVat('', headText) || r.vat;
-        } catch (e) { console.warn('Lettura intestazione non riuscita', e); }
-      }
-      // il fondo letto a parte (data, ora, numero), se mancano o la data non è ancora confermata
-      if (!r.date || !r.time || !r.number || (i > 0 && !confirmed('date'))) {
-        try {
-          const foot = parseReceipt((await ocr(worker, footer(prepared.canvas))).text);
-          for (const k of ['date', 'time', 'number']) if (!r[k] && foot[k]) r[k] = foot[k];
-        } catch (e) { console.warn('Lettura del fondo non riuscita', e); }
-      }
-      const quality = CAMPI.filter((k) => r[k] != null && r[k] !== '').length;
-      for (const k of CAMPI) vote(k, r[k], quality);
-      letture.push({ nome: t.nome, ...r });
-      fatti++;
+      try { record(await fullRead(base, t, i), t.nome); }
+      catch (e) { console.warn('Tentativo non riuscito', t.nome, e); }
     }
     step(1);
     const out = Object.fromEntries(CAMPI.map((k) => [k, best(k) ?? (k === 'amount' || k === 'date' ? null : '')]));
+    // importo: vince quello che torna con l'IVA stampata, anche contro una lettura sbagliata ripetuta
+    const verified = verifiedAmounts();
+    if (verified.length) out.amount = verified[0];
     // P.IVA solo se due letture coincidono: meglio vuota (si vede) che sbagliata (non si nota)
     if (!confirmed('vat')) out.vat = '';
     out.confirmed = Object.fromEntries(CAMPI.map((k) => [k, confirmed(k)]));
+    out.confirmed.amount = amountOk();
+    out.amountCheckedWithIva = verified.length > 0;
+    out.rotation = giro;
     out.tentativi = fatti;
     out.letture = letture;   // dettaglio di ogni tentativo (per le prove)
     return out;
@@ -531,6 +592,18 @@ const ReceiptReader = (() => {
 
   const cleanLines = (text) => fixDigits(text).split('\n').map((l) => l.trim()).filter(Boolean);
 
+  // "di cui IVA 3,23": serve per il controllo incrociato del totale
+  function findIva(lines) {
+    for (let i = 0; i < lines.length; i++) {
+      if (!/CU[I1l|]\s*[I1l|]\s*V\s*A/i.test(lines[i])) continue;
+      const here = amountsIn(lines[i]);
+      if (here.length) return here[here.length - 1];
+      const next = i + 1 < lines.length ? amountsIn(lines[i + 1]) : [];
+      if (next.length === 1) return next[0];
+    }
+    return null;
+  }
+
   function parseReceipt(text, headText = '') {
     const lines = cleanLines(text);
     const fixed = fixDigits(text);
@@ -540,6 +613,7 @@ const ReceiptReader = (() => {
       date: findDate(fixed),
       time: findTime(fixed),
       amount: findTotal(lines),
+      iva: findIva(lines),
     };
   }
 
