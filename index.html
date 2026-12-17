@@ -35,6 +35,10 @@
       <div class="status" id="status"></div>
       <div class="progress" id="progressWrap"><div id="progress"></div></div>
 
+      <label id="categoryLabel">Categoria</label>
+      <div class="cat-list" id="category" role="radiogroup" aria-labelledby="categoryLabel"></div>
+      <div class="field-warn hidden" id="categoryWarn">Scegli la categoria dello scontrino.</div>
+
       <label for="user">Caricato da</label>
       <select id="user"></select>
 
@@ -98,6 +102,7 @@
       $('editor').classList.remove('hidden');
       for (const id of ['vat', 'number', 'time', 'amount']) $(id).value = '';
       fillUsers();
+      setCategory('');
       checkVat();
       $('date').value = todayIso();
       $('save').disabled = true;
@@ -163,12 +168,17 @@
       if (vat && vat.length !== 11) return toast('La P.IVA deve avere 11 cifre');
       if (vat && !ReceiptReader.validVat(vat) && !confirm('La P.IVA non sembra corretta. Salvare comunque?')) return;
       if (!$('user').value) return toast('Scegli chi carica lo scontrino');
+      if (!category) {
+        $('categoryWarn').classList.remove('hidden');
+        $('category').scrollIntoView({ behavior: 'smooth', block: 'center' });
+        return toast('Scegli la categoria');
+      }
       $('save').disabled = true;
       $('save').textContent = 'Salvataggio…';
       try {
         await ReceiptDB.add({
           date, time: $('time').value, amount, vat, number: $('number').value.trim(), user: $('user').value,
-          image: currentImage,
+          category, image: currentImage,
         });
       } catch (err) {
         return toast(err.message || 'Salvataggio non riuscito');
@@ -180,6 +190,24 @@
       const [y, m, d] = date.split('-');
       toast(`Salvato: ${euro(amount)} del ${d}/${m}/${y}`);
     };
+
+    // Categoria: un pulsante per ciascuna, obbligatoria prima di salvare
+    let category = '';
+    function setCategory(name) {
+      category = name;
+      for (const b of $('category').children) b.setAttribute('aria-checked', String(b.dataset.cat === name));
+      if (name) $('categoryWarn').classList.add('hidden');
+    }
+    for (const name of CATEGORIE) {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'cat-btn';
+      b.setAttribute('role', 'radio');
+      b.dataset.cat = name;
+      b.textContent = name;
+      b.onclick = () => setCategory(name);
+      $('category').appendChild(b);
+    }
 
     // Elenco "Caricato da": preselezionato l'utente di questo telefono
     function fillUsers() {

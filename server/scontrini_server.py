@@ -16,7 +16,7 @@ Variabili d'ambiente:
 API:
   GET    /api/ping                  verifica il codice
   GET    /api/scontrini             elenco (senza foto)
-  POST   /api/scontrini             {date, time, amount, vat, number, user, image: dataURL jpeg}
+  POST   /api/scontrini             {date, time, amount, vat, number, user, category, image: dataURL jpeg}
   GET    /api/scontrini/<id>/foto   foto jpeg
   DELETE /api/scontrini/<id>        elimina scontrino e foto
 """
@@ -41,6 +41,7 @@ CODICE_SHA = os.environ.get('SCONTRINI_CODICE_SHA256', '').strip().lower()
 
 MAX_BODY = 12 * 1024 * 1024          # 12 MB per richiesta
 MAX_FOTO = 8 * 1024 * 1024           # 8 MB per foto
+CATEGORIE = ('Pranzi/Cene', 'Benzina', 'Materiali', 'Altro')   # deve coincidere con l'app (db.js)
 DATE_RE = re.compile(r'^\d{4}-\d{2}-\d{2}$')
 ID_RE = re.compile(r'^/api/scontrini/(\d+)(/foto)?$')
 
@@ -72,7 +73,7 @@ def init():
         con.execute('CREATE INDEX IF NOT EXISTS idx_date ON scontrini(date)')
         # campi aggiunti dopo la prima versione: P.IVA del negozio, numero documento, ora
         cols = {r[1] for r in con.execute('PRAGMA table_info(scontrini)')}
-        for col in ('vat', 'number', 'time', 'user'):
+        for col in ('vat', 'number', 'time', 'user', 'category'):
             if col not in cols:
                 con.execute(f"ALTER TABLE scontrini ADD COLUMN {col} TEXT NOT NULL DEFAULT ''")
 
@@ -145,11 +146,11 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(200, {'ok': True})
         if path == '/api/scontrini':
             with db() as con:
-                rows = con.execute('SELECT id, date, time, amount, vat, number, shop, user, '
+                rows = con.execute('SELECT id, date, time, amount, vat, number, shop, user, category, '
                                    'foto IS NOT NULL AS has_foto, created_at FROM scontrini '
                                    'ORDER BY date, time, id').fetchall()
             return self.reply(200, [{'id': r['id'], 'date': r['date'], 'time': r['time'], 'amount': r['amount'],
-                                     'vat': r['vat'], 'number': r['number'], 'shop': r['shop'], 'user': r['user'],
+                                     'vat': r['vat'], 'number': r['number'], 'shop': r['shop'], 'user': r['user'], 'category': r['category'],
                                      'hasImage': bool(r['has_foto']), 'createdAt': r['created_at']} for r in rows])
         m = ID_RE.match(path)
         if m and m.group(2):
@@ -188,6 +189,9 @@ class Handler(BaseHTTPRequestHandler):
             user = re.sub(r'\s+', ' ', str(d.get('user') or '')).strip()[:60]
             if user and not re.fullmatch(r"[^\W\d_][\w '’.-]*", user):
                 raise ValueError
+            category = str(d.get('category') or '').strip()
+            if category and category not in CATEGORIE:
+                raise ValueError
             hhmm = str(d.get('time') or '').strip()
             if hhmm:
                 time.strptime(hhmm, '%H:%M')
@@ -211,9 +215,9 @@ class Handler(BaseHTTPRequestHandler):
                 f.write(dati)
 
         with db() as con:
-            cur = con.execute('INSERT INTO scontrini(date, time, amount, vat, number, shop, user, foto, created_at) '
-                              'VALUES (?,?,?,?,?,?,?,?,?)',
-                              (date, hhmm, amount, vat, number, shop, user, nome_foto, int(time.time() * 1000)))
+            cur = con.execute('INSERT INTO scontrini(date, time, amount, vat, number, shop, user, category, foto, created_at) '
+                              'VALUES (?,?,?,?,?,?,?,?,?,?)',
+                              (date, hhmm, amount, vat, number, shop, user, category, nome_foto, int(time.time() * 1000)))
         self.reply(201, {'id': cur.lastrowid})
 
     def do_DELETE(self):

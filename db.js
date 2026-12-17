@@ -73,6 +73,9 @@ async function api(path, options = {}) {
   }
 }
 
+// ---- Categorie degli scontrini (devono coincidere con CATEGORIE nel server) ----
+const CATEGORIE = ['Pranzi/Cene', 'Benzina', 'Materiali', 'Altro'];
+
 // ---- Utenti: chi usa questo telefono (non è una password, solo il nome sugli scontrini) ----
 const UTENTI = ['Michele Angelini', 'Marco Dorini', 'Gianfranco Angelini'];
 const USER_KEY = 'scontrini-utente';
@@ -149,7 +152,7 @@ const ReceiptDB = {
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
       date: r.date, time: r.time || '', amount: r.amount, vat: r.vat || '', number: r.number || '',
-      user: r.user || '', image: r.image || '',
+      user: r.user || '', category: r.category || '', image: r.image || '',
     }),
   })).json(),
   remove: async (id) => { await api(`/api/scontrini/${id}`, { method: 'DELETE' }); photoCache.delete(id); },
