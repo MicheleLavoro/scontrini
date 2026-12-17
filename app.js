@@ -1,6 +1,6 @@
 // Versione dell'app: è l'unico punto da cambiare a ogni pubblicazione.
 // La legge anche la compilazione dell'APK (.github/workflows/android.yml).
-const APP_VERSION = '1.9';
+const APP_VERSION = '1.10';
 
 // Registrazione del service worker (app installabile / offline)
 if ('serviceWorker' in navigator) {

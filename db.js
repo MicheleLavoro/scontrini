@@ -73,17 +73,71 @@ async function api(path, options = {}) {
   }
 }
 
-// All'apertura di ogni pagina: senza codice valido non si vede nulla
+// ---- Utenti: chi usa questo telefono (non è una password, solo il nome sugli scontrini) ----
+const UTENTI = ['Michele Angelini', 'Marco Dorini', 'Gianfranco Angelini'];
+const USER_KEY = 'scontrini-utente';
+const currentUser = () => (UTENTI.includes(localStorage.getItem(USER_KEY)) ? localStorage.getItem(USER_KEY) : '');
+
+function chooseUser() {
+  return new Promise((resolve) => {
+    const box = document.createElement('div');
+    box.className = 'code-overlay';
+    box.innerHTML = `
+      <div class="card code-box">
+        <h2>Chi sei?</h2>
+        <p>Il tuo nome viene salvato sugli scontrini che carichi da questo telefono. Puoi cambiarlo quando vuoi in fondo alla pagina.</p>
+        <div class="user-list"></div>
+      </div>`;
+    for (const name of UTENTI) {
+      const b = document.createElement('button');
+      b.className = 'btn' + (name === currentUser() ? '' : ' secondary');
+      b.textContent = name;
+      b.onclick = () => {
+        localStorage.setItem(USER_KEY, name);
+        box.remove();
+        document.dispatchEvent(new CustomEvent('utente', { detail: name }));
+        resolve(name);
+      };
+      box.querySelector('.user-list').appendChild(b);
+    }
+    document.body.appendChild(box);
+  });
+}
+const ensureUser = () => (currentUser() ? Promise.resolve(currentUser()) : chooseUser());
+
+// Riga in fondo alla pagina: "Utente: … · cambia"
+function showUserLine() {
+  const main = document.querySelector('main');
+  if (!main) return;
+  let line = document.getElementById('userLine');
+  if (!line) {
+    line = document.createElement('div');
+    line.id = 'userLine';
+    line.className = 'app-version';
+    main.appendChild(line);
+  }
+  line.innerHTML = '';
+  line.append(`Utente: ${currentUser() || 'non scelto'} · `);
+  const a = document.createElement('a');
+  a.href = '#'; a.textContent = 'cambia';
+  a.onclick = (e) => { e.preventDefault(); chooseUser(); };
+  line.appendChild(a);
+}
+document.addEventListener('utente', showUserLine);
+
+// All'apertura di ogni pagina: senza codice valido non si vede nulla; poi "chi sei?"
 document.addEventListener('DOMContentLoaded', async () => {
+  showUserLine();
   const saved = localStorage.getItem(CODE_KEY);
-  if (!saved) return getCode();
+  if (!saved) { await getCode(); return ensureUser(); }
   try {
     const res = await fetch(`${SERVER}/api/ping`, { headers: { 'X-Codice': saved } });
     if (res.status === 401) {
       localStorage.removeItem(CODE_KEY);
-      getCode('Il codice è cambiato o non è più valido: inseriscilo di nuovo.');
+      await getCode('Il codice è cambiato o non è più valido: inseriscilo di nuovo.');
     }
   } catch { /* server non raggiungibile: lo segnala la pagina quando servono i dati */ }
+  ensureUser();
 });
 
 const photoCache = new Map();
@@ -94,7 +148,8 @@ const ReceiptDB = {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
-      date: r.date, time: r.time || '', amount: r.amount, vat: r.vat || '', number: r.number || '', image: r.image || '',
+      date: r.date, time: r.time || '', amount: r.amount, vat: r.vat || '', number: r.number || '',
+      user: r.user || '', image: r.image || '',
     }),
   })).json(),
   remove: async (id) => { await api(`/api/scontrini/${id}`, { method: 'DELETE' }); photoCache.delete(id); },

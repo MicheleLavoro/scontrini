@@ -35,6 +35,9 @@
       <div class="status" id="status"></div>
       <div class="progress" id="progressWrap"><div id="progress"></div></div>
 
+      <label for="user">Caricato da</label>
+      <select id="user"></select>
+
       <label for="vat">P.IVA del negozio</label>
       <input id="vat" type="text" inputmode="numeric" maxlength="11" placeholder="11 cifre">
       <div class="field-warn hidden" id="vatWarn">Controlla la P.IVA: le cifre non tornano.</div>
@@ -94,6 +97,7 @@
       $('preview').src = currentImage;
       $('editor').classList.remove('hidden');
       for (const id of ['vat', 'number', 'time', 'amount']) $(id).value = '';
+      fillUsers();
       checkVat();
       $('date').value = todayIso();
       $('save').disabled = true;
@@ -158,11 +162,13 @@
       if (!(amount > 0)) return toast("Inserisci l'importo");
       if (vat && vat.length !== 11) return toast('La P.IVA deve avere 11 cifre');
       if (vat && !ReceiptReader.validVat(vat) && !confirm('La P.IVA non sembra corretta. Salvare comunque?')) return;
+      if (!$('user').value) return toast('Scegli chi carica lo scontrino');
       $('save').disabled = true;
       $('save').textContent = 'Salvataggio…';
       try {
         await ReceiptDB.add({
-          date, time: $('time').value, amount, vat, number: $('number').value.trim(), image: currentImage,
+          date, time: $('time').value, amount, vat, number: $('number').value.trim(), user: $('user').value,
+          image: currentImage,
         });
       } catch (err) {
         return toast(err.message || 'Salvataggio non riuscito');
@@ -174,6 +180,16 @@
       const [y, m, d] = date.split('-');
       toast(`Salvato: ${euro(amount)} del ${d}/${m}/${y}`);
     };
+
+    // Elenco "Caricato da": preselezionato l'utente di questo telefono
+    function fillUsers() {
+      const sel = $('user');
+      sel.innerHTML = '<option value="">— scegli —</option>' +
+        UTENTI.map((u) => `<option>${u}</option>`).join('');
+      sel.value = currentUser();
+    }
+    fillUsers();
+    document.addEventListener('utente', fillUsers);
 
     // Avviso se la P.IVA scritta o letta non supera la cifra di controllo
     function checkVat() {

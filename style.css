@@ -51,7 +51,7 @@ main { max-width: 640px; margin: 0 auto; padding: 8px 16px; }
 .btn.danger { background: transparent; color: var(--danger); width: auto; padding: 6px 10px; font-size: .85rem; }
 .btn:disabled { opacity: .5; cursor: default; }
 label { display: block; font-size: .85rem; color: var(--muted); margin: 12px 0 4px; }
-input[type=text], input[type=date], input[type=number], input[type=time], input[type=password] {
+input[type=text], input[type=date], input[type=number], input[type=time], input[type=password], select {
   width: 100%; padding: 12px; font-size: 1rem; border-radius: 10px;
   border: 1px solid var(--border); background: var(--bg); color: var(--text);
 }
@@ -137,3 +137,7 @@ nav.tabs a.active { color: var(--accent); font-weight: 600; }
 .code-err { min-height: 1.2em; margin-bottom: 10px; color: var(--danger); font-size: .85rem; }
 .load-err { color: var(--danger); font-size: .9rem; }
 .app-version { text-align: center; color: var(--muted); font-size: .75rem; margin: 8px 0 4px; }
+
+/* Scelta utente ("Chi sei?") */
+.user-list { display: grid; gap: 10px; margin-top: 12px; }
+.app-version a { color: inherit; }
